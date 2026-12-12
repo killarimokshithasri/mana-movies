@@ -20,6 +20,14 @@ const indexFile = path.join(distDir, 'index.html');
 export function createApp() {
   ensureAdminSeed();
 
+  // First boot only: add the bundled sample movies so the public library and
+  // the player can be tried immediately. Real uploads always take priority.
+  try {
+    seedSampleMovies();
+  } catch (err) {
+    console.error('[seed] could not add sample movies', err);
+  }
+
   // Recover space from uploads that were interrupted by a previous restart.
   void cleanupStaleParts();
   void cleanupTempDir();
