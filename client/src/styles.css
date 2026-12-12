@@ -1045,8 +1045,8 @@ h3 {
 .card-title {
   font-size: 13px;
   font-weight: 800;
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  text-transform: none;
   color: var(--muted);
   margin-bottom: 16px;
 }
