@@ -1535,3 +1535,247 @@ h3 {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ---------- Resumable upload panel ---------- */
+.upload-block {
+  border: 1px solid var(--border, #262626);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.upload-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 12px;
+}
+
+.upload-body {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.upload-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.file-input:focus-visible + label {
+  outline: 2px solid var(--red, #e11d2e);
+  outline-offset: 2px;
+}
+
+.file-name {
+  font-size: 0.85rem;
+  color: #d4d4d4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.poster-preview {
+  width: 108px;
+  height: 152px;
+  border-radius: 10px;
+  border: 1px dashed #333;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: #7a7a7a;
+  font-size: 0.75rem;
+  background: #101010;
+  flex: 0 0 auto;
+}
+
+.poster-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.checkline {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.85rem;
+  color: #cfcfcf;
+}
+
+.upload-status {
+  margin-top: 14px;
+  border-top: 1px solid #232323;
+  padding-top: 12px;
+}
+
+.upload-status-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+}
+
+.upload-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--red, #e11d2e);
+  flex: 0 0 auto;
+}
+
+.upload-status.is-completed .upload-dot {
+  background: #22c55e;
+}
+
+.upload-status.is-reconnecting .upload-dot,
+.upload-status.is-resuming .upload-dot {
+  background: #f59e0b;
+  animation: upload-pulse 1.2s ease-in-out infinite;
+}
+
+.upload-status.is-paused .upload-dot,
+.upload-status.is-error .upload-dot {
+  background: #9ca3af;
+}
+
+@keyframes upload-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+.upload-percent {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: #e5e5e5;
+}
+
+.progress-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #1c1c1c;
+  overflow: hidden;
+}
+
+.progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e11d2e, #f97316);
+  transition: width 240ms ease;
+}
+
+.upload-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.78rem;
+  color: #9a9a9a;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.upload-msg {
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  color: #d9b26a;
+  overflow-wrap: anywhere;
+}
+
+.upload-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.upload-resume-note {
+  margin-top: 14px;
+}
+
+.upload-resume-note ul {
+  margin: 8px 0;
+  padding-left: 18px;
+  font-size: 0.85rem;
+  color: #e2e2e2;
+}
+
+.legal-hint {
+  margin-top: 4px;
+}
+
+/* ---------- Admin upload health ---------- */
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.health-grid > div {
+  background: #111;
+  border: 1px solid #232323;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+
+.health-grid span {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #8a8a8a;
+}
+
+.health-grid strong {
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.health-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.health-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  border-bottom: 1px solid #1e1e1e;
+  padding-bottom: 8px;
+}
+
+.health-name {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  color: #e5e5e5;
+}
+
+.health-pct {
+  font-variant-numeric: tabular-nums;
+  color: #9a9a9a;
+}
