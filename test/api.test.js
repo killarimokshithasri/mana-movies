@@ -25,7 +25,8 @@ let cookie = '';
 test.before(async () => {
   const app = createApp();
   await new Promise((resolve) => {
-    server = app.listen(0, '127.0.0.1', resolve);
+    // Ephemeral port; the app server itself listens on 0.0.0.0 in production.
+    server = app.listen(0, resolve);
   });
   base = `http://127.0.0.1:${server.address().port}`;
 });
