@@ -1,0 +1,43 @@
+{
+  "movies": [
+    {
+      "title": "Godavari Katha",
+      "description": "A river-side family drama about three generations who refuse to leave the land their grandfathers farmed. This sample clip is a generated test pattern with tone audio, included so the library and player can be tried end to end.",
+      "year": 2023,
+      "language": "Telugu",
+      "genre": "Drama",
+      "director": "Sample Director",
+      "cast": "Sample Cast",
+      "duration": "0:06",
+      "poster": "p1.jpg",
+      "video": "v1.mp4",
+      "seconds": 6
+    },
+    {
+      "title": "Neeli Megham",
+      "description": "Two strangers share a monsoon bus ride and talk until sunrise. This sample clip is a generated test pattern with tone audio, included so the library and player can be tried end to end.",
+      "year": 2022,
+      "language": "Telugu",
+      "genre": "Romance",
+      "director": "Sample Director",
+      "cast": "Sample Cast",
+      "duration": "0:06",
+      "poster": "p2.jpg",
+      "video": "v2.mp4",
+      "seconds": 6
+    },
+    {
+      "title": "Raga Sudha",
+      "description": "A classical vocalist rebuilds her gharana after losing her voice. This sample clip is a generated test pattern with tone audio, included so the library and player can be tried end to end.",
+      "year": 2024,
+      "language": "Telugu",
+      "genre": "Musical",
+      "director": "Sample Director",
+      "cast": "Sample Cast",
+      "duration": "0:06",
+      "poster": "p3.jpg",
+      "video": "v3.mp4",
+      "seconds": 6
+    }
+  ]
+}
