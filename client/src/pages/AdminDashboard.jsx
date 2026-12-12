@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, formatBytes } from '../api.js';
 import MovieForm from '../components/MovieForm.jsx';
+import BulkUpload from '../components/BulkUpload.jsx';
 import { PosterPlaceholder } from '../components/MovieCard.jsx';
 
 const TABS = [
@@ -330,6 +331,8 @@ export default function AdminDashboard() {
                 </button>
               </div>
             </div>
+
+            <BulkUpload onCreated={() => loadMovies()} />
 
             <div className="card">
               <h2 className="card-title">Upload health</h2>
