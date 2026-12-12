@@ -112,6 +112,20 @@ test.after(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
+test('the dashboard upload summary exposes progress, stats and job counts', async () => {
+  const res = await fetch(`${base}/api/admin/uploads`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+
+  assert.ok(Array.isArray(body.uploads), 'uploads list is required by the dashboard');
+  assert.ok(body.uploadStats && typeof body.uploadStats === 'object', 'uploadStats is required');
+  for (const key of ['inProgress', 'completed', 'finalized']) {
+    assert.equal(typeof body.uploadStats[key], 'number', `uploadStats.${key} must be a number`);
+  }
+  assert.ok(body.jobs && typeof body.jobs.pending === 'number', 'jobs.pending is required');
+  assert.equal(typeof body.jobs.failed, 'number');
+});
+
 test('resumable endpoint rejects unauthenticated callers', async () => {
   const saved = cookie;
   cookie = '';
