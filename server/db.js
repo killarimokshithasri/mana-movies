@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import initSqlJs from 'sql.js';
@@ -67,27 +68,50 @@ db.exec(`
   );
 `);
 
-let persistScheduled = false;
+const PERSIST_DEBOUNCE_MS = 120;
 
-/** Flush the in-memory SQLite database to disk atomically. */
+let persistTimer = null;
+let persistChain = Promise.resolve();
+
+/**
+ * Flush the in-memory SQLite database to disk atomically.
+ * Writes are serialized and fully asynchronous, so saving a movie (or any other
+ * write) never blocks the server while the database is being written.
+ */
 export function persist() {
-  const data = Buffer.from(db.export());
-  const tmp = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmp, data);
-  fs.renameSync(tmp, DB_FILE);
+  persistChain = persistChain
+    .catch(() => {})
+    .then(async () => {
+      const data = Buffer.from(db.export());
+      const tmp = `${DB_FILE}.tmp`;
+      await fsp.writeFile(tmp, data);
+      await fsp.rename(tmp, DB_FILE);
+    })
+    .catch((err) => {
+      console.error('[db] failed to persist database', err);
+    });
+  return persistChain;
 }
 
+/** Coalesce bursts of writes into one asynchronous flush. */
 function schedulePersist() {
-  if (persistScheduled) return;
-  persistScheduled = true;
-  queueMicrotask(() => {
-    persistScheduled = false;
-    try {
-      persist();
-    } catch (err) {
-      console.error('[db] failed to persist database', err);
-    }
-  });
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void persist();
+  }, PERSIST_DEBOUNCE_MS);
+  if (typeof persistTimer.unref === 'function') persistTimer.unref();
+}
+
+/** Write any pending change now and wait for it to reach disk. */
+export async function flush() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    await persist();
+    return;
+  }
+  await persistChain;
 }
 
 export function all(sql, params = []) {
@@ -124,6 +148,6 @@ export function setSetting(key, value) {
   );
 }
 
-persist();
+await persist();
 
 export default db;
