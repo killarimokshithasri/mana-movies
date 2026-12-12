@@ -1,0 +1,277 @@
+import express from 'express';
+import { deleteStored, removeTempList, storeUpload, UploadError } from '../storage.js';
+import { uploadFields } from '../storage.js';
+import {
+  ADMIN_USERNAME,
+  buildLogoutCookie,
+  buildSessionCookie,
+  checkPassword,
+  clearLoginFailures,
+  createSession,
+  currentSession,
+  destroyOtherSessions,
+  destroySession,
+  isDefaultPasswordActive,
+  loginRateLimited,
+  recordLoginFailure,
+  requireAuth,
+  SESSION_COOKIE,
+  updatePassword
+} from '../auth.js';
+import {
+  createMovie,
+  deleteMovieRow,
+  findById,
+  isStatus,
+  listAdmin,
+  serialize,
+  stats,
+  STATUSES,
+  updateMovie
+} from '../movies.js';
+
+const router = express.Router();
+
+const MAX_YEAR = 2100;
+const MIN_YEAR = 1900;
+
+function cleanString(value, maxLength) {
+  return String(value ?? '').trim().slice(0, maxLength);
+}
+
+function readFields(body) {
+  const title = cleanString(body.title, 160);
+  const description = cleanString(body.description, 4000);
+  const language = cleanString(body.language, 60) || 'Telugu';
+  const genre = cleanString(body.genre, 120);
+  const director = cleanString(body.director, 160);
+  const castList = cleanString(body.cast, 400);
+  const duration = cleanString(body.duration, 40);
+  const status = cleanString(body.status, 20) || 'draft';
+
+  let releaseYear = null;
+  const rawYear = cleanString(body.year, 8);
+  if (rawYear) {
+    const parsed = Number.parseInt(rawYear, 10);
+    if (!Number.isFinite(parsed) || parsed < MIN_YEAR || parsed > MAX_YEAR) {
+      throw new UploadError(`Release year must be a number between ${MIN_YEAR} and ${MAX_YEAR}.`);
+    }
+    releaseYear = parsed;
+  }
+
+  if (!title) throw new UploadError('Movie title is required.');
+  if (!isStatus(status)) throw new UploadError(`Status must be one of: ${STATUSES.join(', ')}.`);
+
+  return {
+    title,
+    description,
+    release_year: releaseYear,
+    language,
+    genre,
+    director,
+    cast_list: castList,
+    duration,
+    status
+  };
+}
+
+function pickFile(files, field) {
+  return files && files[field] && files[field][0] ? files[field][0] : null;
+}
+
+function clientIp(req) {
+  return String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || 'unknown';
+}
+
+/* ------------------------------- auth ------------------------------- */
+
+router.post('/login', (req, res) => {
+  const ip = clientIp(req);
+  if (loginRateLimited(ip)) {
+    return res.status(429).json({ error: 'Too many failed attempts. Please wait a few minutes and try again.' });
+  }
+
+  const username = cleanString(req.body?.username, 80);
+  const password = String(req.body?.password ?? '');
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Username and password are required.' });
+  }
+
+  if (username !== ADMIN_USERNAME || !checkPassword(password)) {
+    recordLoginFailure(ip);
+    return res.status(401).json({ error: 'Invalid username or password.' });
+  }
+
+  clearLoginFailures(ip);
+  const session = createSession(username);
+  res.setHeader('Set-Cookie', buildSessionCookie(session.token, req));
+  return res.json({
+    username,
+    expiresAt: session.expiresAt,
+    usingDefaultPassword: isDefaultPasswordActive()
+  });
+});
+
+router.post('/logout', (req, res) => {
+  const session = currentSession(req);
+  if (session) destroySession(session.token);
+  res.setHeader('Set-Cookie', buildLogoutCookie(req));
+  res.json({ ok: true });
+});
+
+router.get('/session', requireAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    username: req.admin.username,
+    expiresAt: req.admin.expiresAt,
+    usingDefaultPassword: isDefaultPasswordActive()
+  });
+});
+
+router.post('/password', requireAuth, (req, res) => {
+  const currentPassword = String(req.body?.currentPassword ?? '');
+  const newPassword = String(req.body?.newPassword ?? '');
+
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'Current and new password are required.' });
+  }
+  if (!checkPassword(currentPassword)) {
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters.' });
+  }
+  if (newPassword.length > 200) {
+    return res.status(400).json({ error: 'New password is too long.' });
+  }
+
+  updatePassword(newPassword);
+  destroyOtherSessions(req.admin.token);
+  return res.json({ ok: true, usingDefaultPassword: isDefaultPasswordActive() });
+});
+
+/* ------------------------------- movies ------------------------------- */
+
+router.get('/stats', requireAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ stats: stats() });
+});
+
+router.get('/movies', requireAuth, (req, res) => {
+  const search = cleanString(req.query.search, 120);
+  const status = cleanString(req.query.status, 20) || 'all';
+  const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 24));
+  const result = listAdmin({ search, status, page, limit });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    movies: result.rows.map((row) => serialize(row)),
+    total: result.total,
+    page: result.page,
+    limit: result.limit,
+    totalPages: result.totalPages
+  });
+});
+
+router.get('/movies/:id', requireAuth, (req, res) => {
+  const row = findById(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Movie not found.' });
+  return res.json({ movie: serialize(row) });
+});
+
+router.post('/movies', requireAuth, uploadFields, (req, res, next) => {
+  const files = req.files || {};
+  try {
+    const fields = readFields(req.body || {});
+    const row = createMovie(fields);
+
+    const poster = pickFile(files, 'poster');
+    const video = pickFile(files, 'video');
+    const patch = {};
+
+    if (poster) {
+      patch.poster_file = storeUpload(poster, row.id, 'poster');
+      patch.poster_mime = poster.mimetype;
+    }
+    if (video) {
+      patch.video_file = storeUpload(video, row.id, 'video');
+      patch.video_mime = video.mimetype;
+      patch.video_size = video.size;
+    }
+
+    const saved = Object.keys(patch).length ? updateMovie(row.id, patch) : row;
+    removeTempList(files);
+    return res.status(201).json({ movie: serialize(saved) });
+  } catch (err) {
+    removeTempList(files);
+    return next(err);
+  }
+});
+
+router.put('/movies/:id', requireAuth, uploadFields, (req, res, next) => {
+  const files = req.files || {};
+  try {
+    const existing = findById(req.params.id);
+    if (!existing) {
+      removeTempList(files);
+      return res.status(404).json({ error: 'Movie not found.' });
+    }
+
+    const fields = readFields({ ...existing, ...(req.body || {}) });
+    const poster = pickFile(files, 'poster');
+    const video = pickFile(files, 'video');
+    const patch = { ...fields };
+
+    if (poster) {
+      patch.poster_file = storeUpload(poster, existing.id, 'poster');
+      patch.poster_mime = poster.mimetype;
+      if (existing.poster_file) deleteStored(existing.poster_file);
+    } else if (String(req.body?.removePoster || '') === '1' && existing.poster_file) {
+      patch.poster_file = null;
+      patch.poster_mime = null;
+      deleteStored(existing.poster_file);
+    }
+
+    if (video) {
+      patch.video_file = storeUpload(video, existing.id, 'video');
+      patch.video_mime = video.mimetype;
+      patch.video_size = video.size;
+      if (existing.video_file) deleteStored(existing.video_file);
+    } else if (String(req.body?.removeVideo || '') === '1' && existing.video_file) {
+      patch.video_file = null;
+      patch.video_mime = null;
+      patch.video_size = null;
+      deleteStored(existing.video_file);
+    }
+
+    const saved = updateMovie(existing.id, patch);
+    removeTempList(files);
+    return res.json({ movie: serialize(saved) });
+  } catch (err) {
+    removeTempList(files);
+    return next(err);
+  }
+});
+
+router.patch('/movies/:id/status', requireAuth, (req, res) => {
+  const status = cleanString(req.body?.status, 20);
+  if (!isStatus(status)) {
+    return res.status(400).json({ error: `Status must be one of: ${STATUSES.join(', ')}.` });
+  }
+  const existing = findById(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Movie not found.' });
+  const saved = updateMovie(existing.id, { status });
+  return res.json({ movie: serialize(saved) });
+});
+
+router.delete('/movies/:id', requireAuth, (req, res) => {
+  const removed = deleteMovieRow(req.params.id);
+  if (!removed) return res.status(404).json({ error: 'Movie not found.' });
+  if (removed.poster_file) deleteStored(removed.poster_file);
+  if (removed.video_file) deleteStored(removed.video_file);
+  return res.json({ ok: true, id: removed.id, title: removed.title });
+});
+
+export { SESSION_COOKIE };
+export default router;
