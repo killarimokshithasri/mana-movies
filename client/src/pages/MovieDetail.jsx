@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import Header from '../components/Header.jsx';
 import Footer from '../components/Footer.jsx';
 import { PosterPlaceholder } from '../components/MovieCard.jsx';
+import VideoPlayer from '../components/VideoPlayer.jsx';
 
 export default function MovieDetail() {
   const { id } = useParams();
@@ -115,16 +116,12 @@ export default function MovieDetail() {
             <section className="watch-section" aria-label="Movie player">
               <h2 className="section-title">WATCH</h2>
               {movie.videoUrl ? (
-                <video
-                  className="player"
-                  controls
-                  playsInline
-                  preload="metadata"
-                  poster={movie.posterUrl || undefined}
+                <VideoPlayer
                   src={movie.videoUrl}
-                >
-                  Your browser does not support the video tag.
-                </video>
+                  poster={movie.posterUrl || undefined}
+                  title={movie.title}
+                  qualities={movie.qualities || []}
+                />
               ) : (
                 <div className="player-unavailable">
                   <p>Streaming video is not available for this title yet.</p>
