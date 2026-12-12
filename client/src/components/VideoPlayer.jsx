@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { canAutoHide, createIdleTimer } from '../playerIdle.js';
+
 const SPEEDS = [0.5, 1, 1.25, 1.5, 2];
 const SKIP_SECONDS = 10;
 
@@ -23,6 +25,10 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
   const wrapRef = useRef(null);
   const videoRef = useRef(null);
   const flashTimer = useRef(null);
+  const idleTimer = useRef(null);
+  const interacting = useRef(false);
+  const suppressClick = useRef(false);
+  const controlsVisibleRef = useRef(true);
 
   const sources = qualities.length ? qualities : [{ label: 'Auto', url: src }];
 
@@ -37,12 +43,112 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
   const [fullscreen, setFullscreen] = useState(false);
   const [flash, setFlash] = useState('');
   const [error, setError] = useState('');
+  const [controlsVisible, setControlsVisible] = useState(true);
 
   const flashSkip = useCallback((text) => {
     setFlash(text);
     if (flashTimer.current) clearTimeout(flashTimer.current);
     flashTimer.current = setTimeout(() => setFlash(''), 700);
   }, []);
+
+  const revealControls = useCallback(() => {
+    if (controlsVisibleRef.current) return;
+    controlsVisibleRef.current = true;
+    setControlsVisible(true);
+  }, []);
+
+  const idleState = () => {
+    const video = videoRef.current;
+    let focusVisible = false;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && typeof active.matches === 'function') {
+      try {
+        focusVisible = active.matches(':focus-visible');
+      } catch {
+        focusVisible = false;
+      }
+    }
+    return {
+      playing: Boolean(video && !video.paused),
+      ended: Boolean(video && video.ended),
+      interacting: interacting.current,
+      focusVisible,
+    };
+  };
+
+  const armIdleTimer = useCallback(() => {
+    if (!idleTimer.current) {
+      idleTimer.current = createIdleTimer({
+        canHide: () => canAutoHide(idleState()),
+        onHide: () => {
+          if (interacting.current) return;
+          controlsVisibleRef.current = false;
+          setControlsVisible(false);
+        },
+      });
+    }
+    idleTimer.current.start();
+  }, []);
+
+  const stopIdleTimer = useCallback(() => {
+    if (idleTimer.current) idleTimer.current.stop();
+  }, []);
+
+  const onPointerActivity = () => {
+    revealControls();
+    armIdleTimer();
+  };
+
+  const onPlayerLeave = () => {
+    // Leaving the player must not force the controls back on: the pending
+    // countdown simply keeps running.
+    armIdleTimer();
+  };
+
+  const onPlayerPointerDown = (event) => {
+    if (event.pointerType !== 'touch') return;
+    if (!controlsVisibleRef.current) {
+      // The first tap on a playing video only reveals the controls; it must not
+      // also toggle playback.
+      suppressClick.current = true;
+      window.setTimeout(() => {
+        suppressClick.current = false;
+      }, 700);
+    }
+    revealControls();
+    armIdleTimer();
+  };
+
+  const onVideoClick = () => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    toggle();
+  };
+
+  const onPlayerFocus = () => {
+    revealControls();
+    stopIdleTimer();
+  };
+
+  const onPlayerBlur = (event) => {
+    const next = event.relatedTarget;
+    if (next && wrapRef.current && wrapRef.current.contains(next)) return;
+    armIdleTimer();
+  };
+
+  const startInteraction = () => {
+    interacting.current = true;
+    revealControls();
+    stopIdleTimer();
+  };
+
+  const endInteraction = () => {
+    if (!interacting.current) return;
+    interacting.current = false;
+    armIdleTimer();
+  };
 
   const skip = useCallback(
     (delta) => {
@@ -79,16 +185,36 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
   }, []);
 
   useEffect(() => {
-    const onChange = () => setFullscreen(Boolean(document.fullscreenElement));
+    const onChange = () => {
+      setFullscreen(Boolean(document.fullscreenElement));
+      revealControls();
+      armIdleTimer();
+    };
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
-  }, []);
+  }, [revealControls, armIdleTimer]);
 
   useEffect(() => {
     return () => {
       if (flashTimer.current) clearTimeout(flashTimer.current);
+      if (idleTimer.current) idleTimer.current.stop();
     };
   }, []);
+
+  useEffect(() => {
+    // Releasing a seek/volume drag anywhere ends the "never hide" state.
+    const release = () => {
+      if (!interacting.current) return;
+      interacting.current = false;
+      armIdleTimer();
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+    };
+  }, [armIdleTimer]);
 
   const applySpeed = (value) => {
     setSpeed(value);
@@ -181,12 +307,18 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
 
   return (
     <div
-      className={`vp ${fullscreen ? 'vp-fullscreen' : ''}`}
+      className={`vp ${fullscreen ? 'vp-fullscreen' : ''} ${controlsVisible ? '' : 'vp-controls-hidden'}`}
       ref={wrapRef}
       tabIndex={0}
       role="group"
       aria-label={title ? `Video player for ${title}` : 'Video player'}
+      data-controls={controlsVisible ? 'visible' : 'hidden'}
       onKeyDown={onKeyDown}
+      onMouseMove={onPointerActivity}
+      onMouseLeave={onPlayerLeave}
+      onPointerDown={onPlayerPointerDown}
+      onFocus={onPlayerFocus}
+      onBlur={onPlayerBlur}
     >
       <div className="vp-stage">
         <video
@@ -197,9 +329,16 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
           playsInline
           crossOrigin="anonymous"
           src={sources[0]?.url}
-          onClick={toggle}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onClick={onVideoClick}
+          onPlay={() => {
+            setPlaying(true);
+            armIdleTimer();
+          }}
+          onPause={() => {
+            setPlaying(false);
+            revealControls();
+            stopIdleTimer();
+          }}
           onTimeUpdate={onTimeUpdate}
           onProgress={onTimeUpdate}
           onDurationChange={() => setDuration(videoRef.current?.duration || 0)}
@@ -210,7 +349,11 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
             video.volume = volume;
             video.playbackRate = speed;
           }}
-          onEnded={() => setPlaying(false)}
+          onEnded={() => {
+            setPlaying(false);
+            revealControls();
+            stopIdleTimer();
+          }}
           onError={() => setError('This video could not be played. It may still be processing.')}
         >
           Your browser does not support the video tag.
@@ -243,6 +386,9 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
             step={0.1}
             value={Math.min(current, duration || 0)}
             aria-label="Seek video"
+            onPointerDown={startInteraction}
+            onPointerUp={endInteraction}
+            onBlur={endInteraction}
             onChange={(event) => {
               const next = Number(event.target.value);
               if (videoRef.current) videoRef.current.currentTime = next;
@@ -288,6 +434,9 @@ export default function VideoPlayer({ src, poster, title, qualities = [] }) {
               step={0.05}
               value={muted ? 0 : volume}
               aria-label="Volume"
+              onPointerDown={startInteraction}
+              onPointerUp={endInteraction}
+              onBlur={endInteraction}
               onChange={(event) => {
                 const next = Number(event.target.value);
                 setVolume(next);
