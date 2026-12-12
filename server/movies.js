@@ -92,9 +92,11 @@ export function findById(id) {
   return get(`SELECT ${COLUMNS} FROM movies WHERE id = ?`, [id]);
 }
 
-export function createMovie(data) {
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function createMovie(data, presetId) {
   const now = new Date().toISOString();
-  const id = crypto.randomUUID();
+  const id = UUID_RE.test(String(presetId || '')) ? String(presetId) : crypto.randomUUID();
   run(
     `INSERT INTO movies (id, title, description, release_year, language, genre, director, cast_list, duration,
       poster_file, poster_mime, video_file, video_mime, video_size, status, created_at, updated_at)
