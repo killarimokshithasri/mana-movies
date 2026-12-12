@@ -91,6 +91,19 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_uploads_status ON upload_sessions(status);
   CREATE INDEX IF NOT EXISTS idx_uploads_fingerprint ON upload_sessions(fingerprint);
 
+  -- Bytes of a parallel (multi-chunk-at-once) upload, keyed by absolute start
+  -- offset so a gap can never be mistaken for finished data.
+  CREATE TABLE IF NOT EXISTS upload_parts (
+    session_id TEXT NOT NULL,
+    part_number INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    etag TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, part_number)
+  );
+  CREATE INDEX IF NOT EXISTS idx_upload_parts_start ON upload_parts(session_id, start);
+
   -- Background jobs (post-upload verification, metadata probing).
   CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
@@ -213,6 +226,17 @@ ensureColumn('movies', 'video_sha256', 'TEXT');
 ensureColumn('movies', 'video_verified', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('movies', 'video_duration', 'REAL');
 ensureColumn('movies', 'upload_id', 'TEXT');
+
+// Parallel chunk uploads and cloud storage: per-part tracking, the storage
+// provider that holds the bytes, and the object key for cloud-hosted video.
+ensureColumn('upload_sessions', 'provider', "TEXT NOT NULL DEFAULT 'local'");
+ensureColumn('upload_sessions', 'part_size', 'INTEGER');
+ensureColumn('upload_sessions', 'remote_key', 'TEXT');
+ensureColumn('upload_sessions', 'remote_upload_id', 'TEXT');
+ensureColumn('upload_sessions', 'integrity', 'TEXT');
+ensureColumn('movies', 'video_provider', "TEXT NOT NULL DEFAULT 'local'");
+ensureColumn('movies', 'video_key', 'TEXT');
+ensureColumn('movies', 'video_qualities', 'TEXT');
 
 await persist();
 
