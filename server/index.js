@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import publicRoutes from './routes/public.js';
 import adminRoutes from './routes/admin.js';
 import { ensureAdminSeed } from './auth.js';
+import { flush } from './db.js';
+import { cleanupStaleParts, cleanupTempDir } from './storage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -13,6 +15,10 @@ const indexFile = path.join(distDir, 'index.html');
 
 export function createApp() {
   ensureAdminSeed();
+
+  // Recover space from uploads that were interrupted by a previous restart.
+  void cleanupStaleParts();
+  void cleanupTempDir();
 
   const app = express();
   app.disable('x-powered-by');
@@ -109,9 +115,20 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const port = Number(process.env.PORT) || 3000;
   const app = createApp();
-  app.listen(port, '0.0.0.0', () => {
+  const server = app.listen(port, '0.0.0.0', () => {
     console.log(`MANA TELUGU CINEMA listening on http://0.0.0.0:${port}`);
   });
+
+  // Write any pending database change before the container stops.
+  const shutdown = (signal) => {
+    console.log(`[server] ${signal} received, flushing database`);
+    server.close(() => {
+      void flush().finally(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 export default createApp;
