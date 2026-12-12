@@ -58,6 +58,12 @@ export const api = {
   adminMovies(params = {}) {
     return fetch(`/api/admin/movies${query(params)}`, { credentials: 'same-origin' }).then(parseResponse);
   },
+  adminUploads() {
+    return fetch('/api/admin/uploads', { credentials: 'same-origin' }).then(parseResponse);
+  },
+  adminLogs(params = {}) {
+    return fetch(`/api/admin/logs${query(params)}`, { credentials: 'same-origin' }).then(parseResponse);
+  },
   adminMovie(id) {
     return fetch(`/api/admin/movies/${encodeURIComponent(id)}`, { credentials: 'same-origin' }).then(parseResponse);
   },
