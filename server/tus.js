@@ -17,7 +17,6 @@ import {
   completeSession,
   markStatus,
   discardSession,
-  listSessions,
   partPath,
   isAllowedVideoMime,
   sanitizeFilename
@@ -174,12 +173,6 @@ router.use((req, res, next) => {
   tusHeaders(res);
   res.setHeader('Allow', 'GET, POST, HEAD, PATCH, DELETE, OPTIONS');
   return res.status(204).end();
-});
-
-/** List resumable sessions so the dashboard can offer to continue them. */
-router.get('/', requireAuth, (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  res.json({ uploads: listSessions({ limit: 20 }) });
 });
 
 /** Create a resumable upload session. */
