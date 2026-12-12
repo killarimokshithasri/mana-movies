@@ -2,7 +2,6 @@ import express from 'express';
 import { deleteStored, removeTempList, storeUpload, UploadError } from '../storage.js';
 import { uploadFields } from '../storage.js';
 import {
-  ADMIN_USERNAME,
   buildLogoutCookie,
   buildSessionCookie,
   checkPassword,
@@ -11,11 +10,13 @@ import {
   currentSession,
   destroyOtherSessions,
   destroySession,
+  getAdminUsername,
   isDefaultPasswordActive,
   loginRateLimited,
   recordLoginFailure,
   requireAuth,
   SESSION_COOKIE,
+  setAdminUsername,
   updatePassword
 } from '../auth.js';
 import {
@@ -98,7 +99,7 @@ router.post('/login', (req, res) => {
     return res.status(400).json({ error: 'Username and password are required.' });
   }
 
-  if (username !== ADMIN_USERNAME || !checkPassword(password)) {
+  if (username !== getAdminUsername() || !checkPassword(password)) {
     recordLoginFailure(ip);
     return res.status(401).json({ error: 'Invalid username or password.' });
   }
@@ -130,12 +131,6 @@ router.get('/session', requireAuth, (req, res) => {
 });
 
 router.post('/password', requireAuth, (req, res) => {
-  const currentPassword = String(req.body?.currentPassword ?? '');
-  const newPassword = String(req.body?.newPassword ?? '');
-
-  if (!currentPassword || !newPassword) {
-    return res.status(400).json({ error: 'Current and new password are required.' });
-  }
   if (!checkPassword(currentPassword)) {
     return res.status(401).json({ error: 'Current password is incorrect.' });
   }

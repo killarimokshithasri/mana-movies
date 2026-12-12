@@ -6,12 +6,35 @@ import { DATA_DIR, run, get, getSetting, setSetting } from './db.js';
 export const SESSION_COOKIE = 'mtc_admin';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 const PASSWORD_KEY = 'admin_password_hash';
+const USERNAME_KEY = 'admin_username';
 const ENV_FINGERPRINT_KEY = 'admin_env_password_fingerprint';
 const GENERATED_KEY = 'admin_password_generated';
 const PASSWORD_FILE = path.join(DATA_DIR, 'admin-password.txt');
 
-export const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim() || 'admin';
+export const ENV_USERNAME = (process.env.ADMIN_USERNAME || '').trim();
 const ENV_PASSWORD = process.env.ADMIN_PASSWORD || '';
+
+/**
+ * The admin login name. Stored in settings so it can be changed from the
+ * dashboard; ADMIN_USERNAME (Settings env var) seeds/overrides it when set.
+ */
+export function getAdminUsername() {
+  return getSetting(USERNAME_KEY) || ENV_USERNAME || 'admin';
+}
+
+export function setAdminUsername(next) {
+  const value = String(next ?? '').trim();
+  if (!/^[A-Za-z0-9._-]{3,80}$/.test(value)) {
+    throw new HttpError(
+      400,
+      'Username must be 3-80 characters using letters, numbers, dot, dash or underscore.'
+    );
+  }
+  setSetting(USERNAME_KEY, value);
+  // Keep existing sessions consistent with the new login name.
+  run('UPDATE sessions SET username = ?', [value]);
+  return value;
+}
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -50,6 +73,10 @@ function generatePassword() {
 export function ensureAdminSeed() {
   const stored = getSetting(PASSWORD_KEY);
 
+  if (ENV_USERNAME && getSetting(USERNAME_KEY) !== ENV_USERNAME) {
+    setSetting(USERNAME_KEY, ENV_USERNAME);
+  }
+
   if (ENV_PASSWORD) {
     const fingerprint = crypto.createHash('sha256').update(ENV_PASSWORD).digest('hex');
     if (!stored || getSetting(ENV_FINGERPRINT_KEY) !== fingerprint) {
@@ -71,7 +98,7 @@ export function ensureAdminSeed() {
   } catch (err) {
     console.error('[auth] could not write the generated password file', err);
   }
-  console.log(`[auth] generated admin password for user "${ADMIN_USERNAME}": ${password}`);
+  console.log(`[auth] generated admin password for user "${getAdminUsername()}": ${password}`);
   console.log('[auth] set ADMIN_PASSWORD in Settings to choose your own password.');
 }
 
