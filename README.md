@@ -23,7 +23,8 @@ npm start          # http://localhost:3000
 
 ## Admin access
 
-- Login page: `/admin` (never linked from the public site; the dashboard lives at `/admin/dashboard`).
+- Login page: `/admin` (also reachable at `/admin/login`); never linked from the public site.
+  The dashboard lives at `/admin/dashboard`.
 - Username: `admin` (override with `ADMIN_USERNAME`).
 - Password: set `ADMIN_PASSWORD` in the environment. When it is not set, a strong random
   password is generated on first boot, printed to the server log and written to
