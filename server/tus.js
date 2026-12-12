@@ -19,8 +19,12 @@ import {
   discardSession,
   partPath,
   isAllowedVideoMime,
-  sanitizeFilename
+  sanitizeFilename,
+  recordPart,
+  listParts,
+  contiguousOffset
 } from './uploads.js';
+import { PARALLEL_CHUNKS } from './config.js';
 
 /**
  * TUS 1.0.0 resumable upload endpoint for movie videos.
@@ -49,13 +53,18 @@ function httpError(status, message) {
 function tusHeaders(res) {
   res.setHeader('Tus-Resumable', TUS_VERSION);
   res.setHeader('Tus-Version', TUS_VERSION);
-  res.setHeader('Tus-Extension', 'creation,creation-with-upload,termination,checksum,expiration');
+  res.setHeader('Tus-Extension', 'creation,creation-with-upload,termination,checksum,expiration,parallel');
   res.setHeader('Tus-Checksum-Algorithm', 'sha256,sha1,md5');
   res.setHeader('Tus-Max-Size', String(MAX_VIDEO_BYTES));
+  // Parallel chunk support: chunks carry absolute offsets and may arrive in any order.
+  res.setHeader('X-Upload-Parallel', String(PARALLEL_CHUNKS));
+  res.setHeader('X-Upload-Max-Chunk', String(MAX_CHUNK_BYTES));
+  res.setHeader('X-Upload-Max-Size', String(MAX_VIDEO_BYTES));
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader(
     'Access-Control-Expose-Headers',
-    'Upload-Offset,Upload-Length,Upload-Expires,Upload-Metadata,Tus-Resumable,Tus-Version,Location'
+    'Upload-Offset,Upload-Length,Upload-Expires,Upload-Metadata,Tus-Resumable,Tus-Version,Location,' +
+      'X-Upload-Parallel,X-Upload-Max-Chunk,X-Upload-Max-Size,X-Upload-Parts,X-Upload-Received,X-Upload-Complete,X-Part-Duplicate'
   );
 }
 
@@ -188,7 +197,8 @@ router.post('/', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Upload-Length header with the total byte size is required.' });
   }
   if (length > MAX_VIDEO_BYTES) {
-    return res.status(413).json({ error: 'Video is larger than the 2 GB limit.' });
+    const gb = Math.round((MAX_VIDEO_BYTES / 1024 ** 3) * 10) / 10;
+    return res.status(413).json({ error: `Video is larger than the ${gb} GB limit.` });
   }
 
   const meta = parseMetadata(req.headers['upload-metadata']);
@@ -215,7 +225,15 @@ router.post('/', requireAuth, async (req, res) => {
     return res.status(200).end();
   }
 
-  const session = await createSession({ kind, filename, mime, length, fingerprint, expectedSha256 });
+  const session = await createSession({
+    kind,
+    filename,
+    mime,
+    length,
+    fingerprint,
+    expectedSha256,
+    partSize: Number(meta.partsize) || undefined
+  });
   res.setHeader('Location', `${req.baseUrl}/${session.id}`);
   sessionHeaders(res, session);
 
@@ -249,7 +267,145 @@ router.head('/:id', requireAuth, async (req, res) => {
 
   const reconciled = session.status === 'in_progress' ? await reconcileSession(session) : session;
   sessionHeaders(res, reconciled);
+  const storedParts = listParts(session.id);
+  res.setHeader('X-Upload-Parts', String(storedParts.length));
+  res.setHeader('X-Upload-Received', String(storedParts.reduce((total, part) => total + part.bytes, 0)));
   return res.status(200).end();
+});
+
+/**
+ * Parallel chunk append. Chunks carry an absolute Upload-Offset and a part
+ * number, so several can be in flight at once. The handler is deliberately
+ * separate from the sequential one above so that path is untouched, and it is
+ * idempotent: re-sending a stored part is acknowledged without rewriting it.
+ */
+router.patch('/:id', requireAuth, async (req, res, next) => {
+  const rawPart = req.headers['x-part-number'];
+  if (rawPart === undefined) return next();
+
+  tusHeaders(res);
+  if (String(req.headers['tus-resumable'] || '') !== TUS_VERSION) {
+    return res.status(412).json({ error: 'Tus-Resumable: 1.0.0 is required.' });
+  }
+
+  const session = findSession(req.params.id);
+  if (!session) return res.status(404).json({ error: 'Upload session not found.' });
+  if (session.status === 'expired' || session.status === 'cancelled' || session.status === 'corrupt') {
+    return res.status(410).json({ error: 'This upload session has expired. Please start the upload again.' });
+  }
+  if (session.status === 'finalized') {
+    return res.status(409).json({ error: 'This upload is already attached to a movie.' });
+  }
+  if (session.status === 'completed') {
+    sessionHeaders(res, session);
+    res.setHeader('X-Upload-Complete', '1');
+    return res.status(204).end();
+  }
+
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.startsWith('application/offset+octet-stream')) {
+    return res.status(415).json({ error: 'Content-Type must be application/offset+octet-stream.' });
+  }
+
+  const requested = Number(req.headers['upload-offset']);
+  const partNumber = Number(rawPart);
+  if (!Number.isFinite(requested) || requested < 0) {
+    return res.status(400).json({ error: 'Upload-Offset header is required.' });
+  }
+  if (!Number.isInteger(partNumber) || partNumber < 0) {
+    return res.status(400).json({ error: 'X-Part-Number must be a non-negative integer.' });
+  }
+  if (requested >= session.length) {
+    return res.status(409).json({ error: 'Upload-Offset is beyond the end of the file.' });
+  }
+
+  const stored = listParts(session.id);
+  const duplicate = stored.find((part) => part.partNumber === partNumber && part.start === requested);
+  if (duplicate) {
+    sessionHeaders(res, { ...session, offset: contiguousOffset(session.id) });
+    res.setHeader('X-Part-Duplicate', '1');
+    return res.status(204).end();
+  }
+  if (stored.some((part) => part.start === requested)) {
+    return res.status(409).json({ error: 'Another chunk already occupies that byte range.' });
+  }
+
+  const limit = Math.min(MAX_CHUNK_BYTES, session.length - requested);
+  const chunks = [];
+  let received = 0;
+  try {
+    for await (const piece of req) {
+      received += piece.length;
+      if (received > limit) throw httpError(413, `Chunk is too large. Send at most ${Math.round(limit / 1048576)} MB for this offset.`);
+      chunks.push(piece);
+    }
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message });
+  }
+
+  if (received === 0) {
+    sessionHeaders(res, { ...session, offset: contiguousOffset(session.id) });
+    return res.status(204).end();
+  }
+
+  const buffer = Buffer.concat(chunks, received);
+  let checksum = null;
+  try {
+    checksum = parseChecksum(req.headers['upload-checksum']);
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message });
+  }
+  if (checksum) {
+    const actual = crypto.createHash(checksum.algorithm).update(buffer).digest();
+    const matches = actual.length === checksum.digest.length && crypto.timingSafeEqual(actual, checksum.digest);
+    if (!matches) {
+      logEvent('warn', 'chunk.checksum_mismatch', 'A parallel chunk failed checksum verification and was rejected.', {
+        uploadId: session.id,
+        detail: { offset: requested, bytes: received }
+      });
+      return res.status(460).json({ error: 'Chunk checksum mismatch. The chunk was rejected; please retry it.' });
+    }
+  }
+
+  try {
+    const handle = await fsp.open(partPath(session.id), 'r+');
+    try {
+      await handle.write(buffer, 0, received, requested);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    logEvent('error', 'chunk.write_failed', `Could not store the chunk: ${err.message}`, {
+      uploadId: session.id,
+      detail: { offset: requested, bytes: received }
+    });
+    return res.status(503).json({ error: 'Temporary storage error. The upload can resume from the last saved chunk.' });
+  }
+
+  recordPart(session.id, partNumber, requested, received, checksum ? checksum.digest.toString('base64') : null);
+  const offset = contiguousOffset(session.id);
+  recordOffset(session.id, offset, listParts(session.id).length);
+
+  if (offset >= session.length) {
+    try {
+      const done = await completeSession(findSession(session.id));
+      sessionHeaders(res, done);
+      res.setHeader('X-Upload-Complete', '1');
+      if (done.sha256) res.setHeader('X-Upload-Sha256', done.sha256);
+      return res.status(204).end();
+    } catch (err) {
+      if (Number(err.status) === 460) {
+        markStatus(session.id, 'corrupt', { error: err.message });
+        await fsp.rm(partPath(session.id), { force: true }).catch(() => {});
+        return res.status(460).json({ error: err.message });
+      }
+      throw err;
+    }
+  }
+
+  sessionHeaders(res, { ...session, offset });
+  return res.status(204).end();
 });
 
 /** Append one chunk. */
