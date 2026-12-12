@@ -1,0 +1,206 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+// Isolate test storage before the server modules load.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mtc-test-'));
+process.env.DATA_DIR = dataDir;
+process.env.ADMIN_PASSWORD = 'TestAdminPass123';
+
+const { createApp } = await import('../server/index.js');
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+  'base64'
+);
+const MP4 = Buffer.alloc(4096, 7);
+
+let server;
+let base;
+let cookie = '';
+
+test.before(async () => {
+  const app = createApp();
+  await new Promise((resolve) => {
+    server = app.listen(0, '127.0.0.1', resolve);
+  });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+test.after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+function jsonRequest(pathname, options = {}) {
+  return fetch(`${base}${pathname}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(options.headers || {})
+    }
+  });
+}
+
+test('health endpoint reports ok', async () => {
+  const res = await fetch(`${base}/api/health`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, 'ok');
+});
+
+test('admin API rejects unauthenticated requests', async () => {
+  const res = await fetch(`${base}/api/admin/movies`);
+  assert.equal(res.status, 401);
+  const post = await fetch(`${base}/api/admin/movies`, { method: 'POST' });
+  assert.equal(post.status, 401);
+});
+
+test('login rejects a wrong password and accepts the configured one', async () => {
+  const bad = await jsonRequest('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'admin', password: 'wrong-password' })
+  });
+  assert.equal(bad.status, 401);
+
+  const ok = await jsonRequest('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'admin', password: 'TestAdminPass123' })
+  });
+  assert.equal(ok.status, 200);
+  const setCookie = ok.headers.get('set-cookie');
+  assert.ok(setCookie && setCookie.includes('mtc_admin='));
+  assert.ok(setCookie.includes('HttpOnly'));
+  cookie = setCookie.split(';')[0];
+});
+
+test('full movie lifecycle: upload, publish, search, stream, edit, delete', async () => {
+  // 1. Create a draft with real poster + video uploads.
+  const form = new FormData();
+  form.append('title', 'Vaataariki Veedu');
+  form.append('description', 'A village drama about a young man and his family.');
+  form.append('year', '2024');
+  form.append('language', 'Telugu');
+  form.append('genre', 'Drama');
+  form.append('duration', '2h 12m');
+  form.append('status', 'draft');
+  form.append('poster', new Blob([PNG], { type: 'image/png' }), 'poster.png');
+  form.append('video', new Blob([MP4], { type: 'video/mp4' }), 'movie.mp4');
+
+  const created = await fetch(`${base}/api/admin/movies`, {
+    method: 'POST',
+    headers: { Cookie: cookie },
+    body: form
+  });
+  assert.equal(created.status, 201);
+  const createdBody = await created.json();
+  const movie = createdBody.movie;
+  assert.equal(movie.title, 'Vaataariki Veedu');
+  assert.equal(movie.status, 'draft');
+  assert.equal(movie.hasPoster, true);
+  assert.equal(movie.hasVideo, true);
+  assert.ok(movie.posterUrl && movie.videoUrl);
+
+  // 2. Drafts must not appear publicly.
+  const publicDrafts = await (await fetch(`${base}/api/movies`)).json();
+  assert.equal(publicDrafts.total, 0);
+  assert.equal((await fetch(`${base}/api/movies/${movie.id}`)).status, 404);
+
+  // 3. Publish it, then it must be publicly visible and searchable.
+  const published = await jsonRequest(`/api/admin/movies/${movie.id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'published' })
+  });
+  assert.equal(published.status, 200);
+  assert.equal((await published.json()).movie.status, 'published');
+
+  const publicList = await (await fetch(`${base}/api/movies`)).json();
+  assert.equal(publicList.total, 1);
+  assert.equal(publicList.movies[0].title, 'Vaataariki Veedu');
+
+  const searchHit = await (await fetch(`${base}/api/movies?search=vaataariki`)).json();
+  assert.equal(searchHit.total, 1);
+  const searchMiss = await (await fetch(`${base}/api/movies?search=zzzznotfound`)).json();
+  assert.equal(searchMiss.total, 0);
+
+  // 4. Poster and video are served, and the video supports byte ranges.
+  const poster = await fetch(`${base}${movie.posterUrl}`);
+  assert.equal(poster.status, 200);
+  assert.match(poster.headers.get('content-type'), /image\/png/);
+  assert.equal((await poster.arrayBuffer()).byteLength, PNG.length);
+
+  const ranged = await fetch(`${base}${movie.videoUrl}`, { headers: { Range: 'bytes=0-99' } });
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get('content-range'), `bytes 0-99/${MP4.length}`);
+  assert.equal((await ranged.arrayBuffer()).byteLength, 100);
+
+  // 5. Editing replaces the title and keeps media.
+  const editForm = new FormData();
+  editForm.append('title', 'Vaataariki Veedu (Remastered)');
+  editForm.append('description', 'Updated description.');
+  editForm.append('year', '2025');
+  editForm.append('language', 'Telugu');
+  editForm.append('status', 'published');
+  const edited = await fetch(`${base}/api/admin/movies/${movie.id}`, {
+    method: 'PUT',
+    headers: { Cookie: cookie },
+    body: editForm
+  });
+  assert.equal(edited.status, 200);
+  const editedMovie = (await edited.json()).movie;
+  assert.equal(editedMovie.title, 'Vaataariki Veedu (Remastered)');
+  assert.equal(editedMovie.year, 2025);
+  assert.equal(editedMovie.hasVideo, true);
+
+  // 6. Unpublishing hides it from the public site again.
+  await jsonRequest(`/api/admin/movies/${movie.id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'unpublished' })
+  });
+  assert.equal((await (await fetch(`${base}/api/movies`)).json()).total, 0);
+
+  // 7. Deleting removes it from admin list, public list and search.
+  await jsonRequest(`/api/admin/movies/${movie.id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'published' })
+  });
+  const removed = await fetch(`${base}/api/admin/movies/${movie.id}`, {
+    method: 'DELETE',
+    headers: { Cookie: cookie }
+  });
+  assert.equal(removed.status, 200);
+
+  const adminList = await (await jsonRequest('/api/admin/movies')).json();
+  assert.equal(adminList.total, 0);
+  assert.equal((await (await fetch(`${base}/api/movies`)).json()).total, 0);
+  assert.equal((await (await fetch(`${base}/api/movies?search=vaataariki`)).json()).total, 0);
+  assert.equal((await fetch(`${base}${movie.posterUrl}`)).status, 404);
+});
+
+test('upload validation rejects a disallowed file type', async () => {
+  const form = new FormData();
+  form.append('title', 'Bad Upload');
+  form.append('poster', new Blob([Buffer.from('not an image')], { type: 'application/x-msdownload' }), 'evil.exe');
+  const res = await fetch(`${base}/api/admin/movies`, {
+    method: 'POST',
+    headers: { Cookie: cookie },
+    body: form
+  });
+  assert.equal(res.status, 400);
+});
+
+test('logout invalidates the session cookie', async () => {
+  const res = await jsonRequest('/api/admin/logout', { method: 'POST' });
+  assert.equal(res.status, 200);
+  const after = await fetch(`${base}/api/admin/session`, { headers: { Cookie: cookie } });
+  assert.equal(after.status, 401);
+});
+
+test('unrelated id is not a valid movie', async () => {
+  const res = await fetch(`${base}/api/movies/${crypto.randomUUID()}`);
+  assert.equal(res.status, 404);
+});
