@@ -66,6 +66,58 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  -- Resumable (TUS) upload sessions. One row per upload, kept until the
+  -- session expires or is finalised into a movie, so a dropped connection,
+  -- a browser refresh or a server restart can resume from the last byte.
+  CREATE TABLE IF NOT EXISTS upload_sessions (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'video',
+    filename TEXT NOT NULL DEFAULT '',
+    mime TEXT NOT NULL DEFAULT '',
+    length INTEGER NOT NULL,
+    offset INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'in_progress',
+    fingerprint TEXT,
+    sha256 TEXT,
+    expected_sha256 TEXT,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    movie_id TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_uploads_status ON upload_sessions(status);
+  CREATE INDEX IF NOT EXISTS idx_uploads_fingerprint ON upload_sessions(fingerprint);
+
+  -- Background jobs (post-upload verification, metadata probing).
+  CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 4,
+    run_after INTEGER NOT NULL,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_jobs_pending ON jobs(status, run_after);
+
+  -- Detailed upload/processing log, readable from the admin dashboard.
+  CREATE TABLE IF NOT EXISTS upload_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    level TEXT NOT NULL DEFAULT 'info',
+    event TEXT NOT NULL,
+    upload_id TEXT,
+    movie_id TEXT,
+    message TEXT NOT NULL DEFAULT '',
+    detail TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_upload_logs_at ON upload_logs(at);
 `);
 
 const PERSIST_DEBOUNCE_MS = 120;
@@ -147,6 +199,20 @@ export function setSetting(key, value) {
     [key, value]
   );
 }
+
+/** Add a column to an existing table when an older database lacks it. */
+function ensureColumn(table, column, definition) {
+  const columns = all(`PRAGMA table_info(${table})`);
+  if (columns.some((row) => row.name === column)) return;
+  db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+// Integrity columns for uploaded videos: a movie is only trusted as having a
+// complete video once the background verification job confirms the checksum.
+ensureColumn('movies', 'video_sha256', 'TEXT');
+ensureColumn('movies', 'video_verified', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('movies', 'video_duration', 'REAL');
+ensureColumn('movies', 'upload_id', 'TEXT');
 
 await persist();
 
