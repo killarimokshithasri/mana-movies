@@ -108,7 +108,7 @@ router.get('/media/video/:id', optionalAuth, (req, res) => {
 });
 
 router.get('/health', (req, res) => {
-  res.json({ status: 'ok', service: 'mana-telugu-cinema' });
+  res.json({ ok: true, status: 'ok', service: 'mana-telugu-cinema' });
 });
 
 export default router;
