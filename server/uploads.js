@@ -238,6 +238,25 @@ export async function hashFile(filePath) {
 }
 
 /** Finalise a fully uploaded session: verify the whole file, then mark it complete. */
+/**
+ * Mark a cloud (S3 multipart) upload complete. Integrity is proven by the
+ * bucket's own part list plus a HEAD on the finished object, so there is no
+ * local file to hash.
+ */
+export function completeRemoteSession(sessionId, { size = null, integrity = 'multipart+etag' } = {}) {
+  const session = findSession(sessionId);
+  if (!session) throw Object.assign(new Error('Upload session not found.'), { status: 404 });
+  const total = size === null ? session.length : Number(size);
+  run("UPDATE upload_sessions SET status = 'completed', integrity = ?, offset = ?, updated_at = ?, expires_at = ? WHERE id = ?", [
+    integrity,
+    total,
+    Date.now(),
+    Date.now() + SESSION_TTL_MS,
+    sessionId
+  ]);
+  return findSession(sessionId);
+}
+
 export async function completeSession(session) {
   const file = partPath(session.id);
   const size = (await fsp.stat(file)).size;
