@@ -26,6 +26,10 @@ function b64(value) {
   return Buffer.from(value, 'utf8').toString('base64');
 }
 
+function sha256Hex(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
 function sha256Base64(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('base64');
 }
@@ -145,7 +149,7 @@ test('chunked upload resumes from the server offset and verifies the checksum', 
   assert.equal(thirdRes.status, 204);
   assert.equal(thirdRes.headers.get('x-upload-complete'), '1');
   assert.equal(thirdRes.headers.get('upload-offset'), String(total));
-  assert.equal(thirdRes.headers.get('x-upload-sha256'), sha256Base64(payload));
+  assert.equal(thirdRes.headers.get('x-upload-sha256'), sha256Hex(payload));
 
   const finalHead = await head(id);
   assert.equal(finalHead.headers.get('x-upload-status'), 'completed');
@@ -214,7 +218,7 @@ test('saving a movie attaches the verified upload and serves the exact bytes', a
 
   // The same upload can never be attached twice.
   const again = await saveMovie({ title: 'Duplicate Attach', uploadId: id });
-  assert.equal(again.status, 400);
+  assert.equal(again.status, 409);
 });
 
 test('a movie cannot be saved with a partially uploaded video', async () => {
