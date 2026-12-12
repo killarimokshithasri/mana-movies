@@ -1828,7 +1828,7 @@ h3 {
   cursor: pointer;
   display: grid;
   place-items: center;
-  transition: background 0.2s ease, transform 0.2s ease, opacity 0.25s ease;
+  transition: background 0.2s ease, transform 0.2s ease, opacity 0.25s ease, visibility 0s linear 0s;
 }
 .vp-bigplay:hover {
   background: rgba(229, 9, 20, 0.9);
@@ -1861,7 +1861,7 @@ h3 {
 .vp-bar {
   padding: 10px 12px 12px;
   background: linear-gradient(180deg, rgba(10, 10, 10, 0.96), #0b0b0b);
-  transition: opacity 0.25s ease, transform 0.25s ease;
+  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0s linear 0s;
 }
 /* Auto-hidden controls: fade out, keep the movie playing and drop the cursor. */
 .vp-controls-hidden {
@@ -1875,10 +1875,16 @@ h3 {
   opacity: 0;
   transform: translateY(8px);
   pointer-events: none;
+  /* visibility flips only after the fade, so the bar leaves the tab order and
+     the accessibility tree instead of lingering as a transparent element. */
+  visibility: hidden;
+  transition: opacity 0.25s ease, transform 0.25s ease, visibility 0s linear 0.25s;
 }
 .vp-controls-hidden .vp-bigplay {
   opacity: 0;
   pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.25s ease, visibility 0s linear 0.25s;
 }
 @media (prefers-reduced-motion: reduce) {
   .vp-bar,
