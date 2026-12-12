@@ -182,6 +182,45 @@ test('full movie lifecycle: upload, publish, search, stream, edit, delete', asyn
   assert.equal((await fetch(`${base}${movie.posterUrl}`)).status, 404);
 });
 
+test('saving a video finishes quickly and streams back intact', async () => {
+  // A 12 MB video: large enough that a blocking copy or a synchronous database
+  // write would be measurable, small enough to keep the test fast.
+  const VIDEO = crypto.randomBytes(12 * 1024 * 1024);
+  const form = new FormData();
+  form.append('title', 'Fast Save Test');
+  form.append('status', 'published');
+  form.append('video', new Blob([VIDEO], { type: 'video/mp4' }), 'fast.mp4');
+
+  const started = Date.now();
+  const created = await fetch(`${base}/api/admin/movies`, {
+    method: 'POST',
+    headers: { Cookie: cookie },
+    body: form
+  });
+  const elapsed = Date.now() - started;
+
+  assert.equal(created.status, 201);
+  const movie = (await created.json()).movie;
+  assert.equal(movie.hasVideo, true);
+  assert.equal(movie.videoSize, VIDEO.length);
+  assert.ok(elapsed < 2000, `saving a 12 MB video took ${elapsed}ms`);
+
+  // The saved file must be complete, seekable and byte-identical.
+  const ranged = await fetch(`${base}${movie.videoUrl}`, { headers: { Range: 'bytes=1048576-1048675' } });
+  assert.equal(ranged.status, 206);
+  assert.equal((await ranged.arrayBuffer()).byteLength, 100);
+
+  const full = Buffer.from(await (await fetch(`${base}${movie.videoUrl}`)).arrayBuffer());
+  assert.equal(full.length, VIDEO.length);
+  assert.equal(crypto.createHash('sha256').update(full).digest('hex'), crypto.createHash('sha256').update(VIDEO).digest('hex'));
+
+  // No half-written upload parts may be left behind.
+  const leftovers = fs.readdirSync(path.join(dataDir, 'uploads')).filter((name) => name.endsWith('.part'));
+  assert.deepEqual(leftovers, []);
+
+  await fetch(`${base}/api/admin/movies/${movie.id}`, { method: 'DELETE', headers: { Cookie: cookie } });
+});
+
 test('upload validation rejects a disallowed file type', async () => {
   const form = new FormData();
   form.append('title', 'Bad Upload');
