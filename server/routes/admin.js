@@ -1,5 +1,5 @@
 import express from 'express';
-import { deleteStored, removeTempList, storeUpload, UploadError } from '../storage.js';
+import { assignUploadId, deleteStored, removeTempList, storeUpload, UploadError } from '../storage.js';
 import { uploadFields } from '../storage.js';
 import {
   buildLogoutCookie,
@@ -200,41 +200,43 @@ router.get('/movies/:id', requireAuth, (req, res) => {
   return res.json({ movie: serialize(row) });
 });
 
-router.post('/movies', requireAuth, uploadFields, (req, res, next) => {
+router.post('/movies', requireAuth, assignUploadId, uploadFields, async (req, res, next) => {
   const files = req.files || {};
   try {
     const fields = readFields(req.body || {});
-    const row = createMovie(fields);
+    // The id is chosen before the upload starts, so the files are already named
+    // after the movie and finalising them is a single instant rename.
+    const row = createMovie(fields, req.uploadId);
 
     const poster = pickFile(files, 'poster');
     const video = pickFile(files, 'video');
     const patch = {};
 
     if (poster) {
-      patch.poster_file = storeUpload(poster, row.id, 'poster');
+      patch.poster_file = await storeUpload(poster, row.id, 'poster');
       patch.poster_mime = poster.mimetype;
     }
     if (video) {
-      patch.video_file = storeUpload(video, row.id, 'video');
+      patch.video_file = await storeUpload(video, row.id, 'video');
       patch.video_mime = video.mimetype;
       patch.video_size = video.size;
     }
 
     const saved = Object.keys(patch).length ? updateMovie(row.id, patch) : row;
-    removeTempList(files);
+    await removeTempList(files);
     return res.status(201).json({ movie: serialize(saved) });
   } catch (err) {
-    removeTempList(files);
+    await removeTempList(files);
     return next(err);
   }
 });
 
-router.put('/movies/:id', requireAuth, uploadFields, (req, res, next) => {
+router.put('/movies/:id', requireAuth, assignUploadId, uploadFields, async (req, res, next) => {
   const files = req.files || {};
   try {
     const existing = findById(req.params.id);
     if (!existing) {
-      removeTempList(files);
+      await removeTempList(files);
       return res.status(404).json({ error: 'Movie not found.' });
     }
 
@@ -244,32 +246,32 @@ router.put('/movies/:id', requireAuth, uploadFields, (req, res, next) => {
     const patch = { ...fields };
 
     if (poster) {
-      patch.poster_file = storeUpload(poster, existing.id, 'poster');
+      patch.poster_file = await storeUpload(poster, existing.id, 'poster');
       patch.poster_mime = poster.mimetype;
-      if (existing.poster_file) deleteStored(existing.poster_file);
+      if (existing.poster_file) await deleteStored(existing.poster_file);
     } else if (String(req.body?.removePoster || '') === '1' && existing.poster_file) {
       patch.poster_file = null;
       patch.poster_mime = null;
-      deleteStored(existing.poster_file);
+      await deleteStored(existing.poster_file);
     }
 
     if (video) {
-      patch.video_file = storeUpload(video, existing.id, 'video');
+      patch.video_file = await storeUpload(video, existing.id, 'video');
       patch.video_mime = video.mimetype;
       patch.video_size = video.size;
-      if (existing.video_file) deleteStored(existing.video_file);
+      if (existing.video_file) await deleteStored(existing.video_file);
     } else if (String(req.body?.removeVideo || '') === '1' && existing.video_file) {
       patch.video_file = null;
       patch.video_mime = null;
       patch.video_size = null;
-      deleteStored(existing.video_file);
+      await deleteStored(existing.video_file);
     }
 
     const saved = updateMovie(existing.id, patch);
-    removeTempList(files);
+    await removeTempList(files);
     return res.json({ movie: serialize(saved) });
   } catch (err) {
-    removeTempList(files);
+    await removeTempList(files);
     return next(err);
   }
 });
@@ -285,11 +287,11 @@ router.patch('/movies/:id/status', requireAuth, (req, res) => {
   return res.json({ movie: serialize(saved) });
 });
 
-router.delete('/movies/:id', requireAuth, (req, res) => {
+router.delete('/movies/:id', requireAuth, async (req, res) => {
   const removed = deleteMovieRow(req.params.id);
   if (!removed) return res.status(404).json({ error: 'Movie not found.' });
-  if (removed.poster_file) deleteStored(removed.poster_file);
-  if (removed.video_file) deleteStored(removed.video_file);
+  if (removed.poster_file) await deleteStored(removed.poster_file);
+  if (removed.video_file) await deleteStored(removed.video_file);
   return res.json({ ok: true, id: removed.id, title: removed.title });
 });
 
