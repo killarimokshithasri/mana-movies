@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mtc-test-'));
 process.env.DATA_DIR = dataDir;
 process.env.ADMIN_PASSWORD = 'TestAdminPass123';
+// Keep the suite deterministic: the bundled sample movies are a first-boot feature.
+process.env.SEED_SAMPLES = 'false';
 
 const { createApp } = await import('../server/index.js');
 
