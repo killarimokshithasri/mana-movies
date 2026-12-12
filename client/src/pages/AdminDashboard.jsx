@@ -42,6 +42,7 @@ export default function AdminDashboard() {
   const [usernameForm, setUsernameForm] = useState({ current: '', next: '' });
   const [usernameMsg, setUsernameMsg] = useState({ type: '', text: '' });
   const [usernameBusy, setUsernameBusy] = useState(false);
+  const [health, setHealth] = useState(null);
 
   const handleAuthError = useCallback(
     (err) => {
@@ -71,6 +72,22 @@ export default function AdminDashboard() {
       cancelled = true;
     };
   }, [navigate]);
+
+  useEffect(() => {
+    if (!session || tab !== 'overview') return undefined;
+    let cancelled = false;
+    api
+      .adminUploads()
+      .then((data) => {
+        if (!cancelled) setHealth(data);
+      })
+      .catch(() => {
+        if (!cancelled) setHealth(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session, tab, stats]);
 
   const loadStats = useCallback(async () => {
     try {
@@ -312,6 +329,60 @@ export default function AdminDashboard() {
                   Manage movies
                 </button>
               </div>
+            </div>
+
+            <div className="card">
+              <h2 className="card-title">Upload health</h2>
+              {health ? (
+                <>
+                  <div className="health-grid">
+                    <div>
+                      <span>In progress</span>
+                      <strong>{health.uploadStats.inProgress}</strong>
+                    </div>
+                    <div>
+                      <span>Ready to attach</span>
+                      <strong>{health.uploadStats.completed}</strong>
+                    </div>
+                    <div>
+                      <span>Attached</span>
+                      <strong>{health.uploadStats.finalized}</strong>
+                    </div>
+                    <div>
+                      <span>Jobs waiting</span>
+                      <strong>{health.jobs.pending}</strong>
+                    </div>
+                    <div>
+                      <span>Jobs failed</span>
+                      <strong>{health.jobs.failed}</strong>
+                    </div>
+                  </div>
+                  {health.uploads.length ? (
+                    <ul className="health-list">
+                      {health.uploads.slice(0, 5).map((item) => (
+                        <li key={item.id}>
+                          <span className="health-name">{item.filename}</span>
+                          <span className="health-pct">{item.percent}%</span>
+                          <span
+                            className={`badge ${
+                              item.status === 'completed' ? 'badge-published' : 'badge-draft'
+                            }`}
+                          >
+                            {item.status === 'completed' ? 'verified' : item.status}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="admin-sub">
+                      No uploads in flight. A dropped connection pauses an upload and it resumes from the last
+                      verified chunk — nothing is re-sent.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="admin-sub">Upload activity unavailable.</p>
+              )}
             </div>
           </section>
         ) : null}
