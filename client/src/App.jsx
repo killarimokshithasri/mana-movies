@@ -34,6 +34,11 @@ export default function App() {
         <Route path="/" element={<Home />} />
         <Route path="/movies" element={<Movies />} />
         <Route path="/movies/:id" element={<MovieDetail />} />
+        {/* Dedicated admin entry link (kept separate from the public routes). */}
+        <Route path="/mana-admin" element={<AdminLogin />} />
+        <Route path="/mana-admin/login" element={<AdminLogin />} />
+        <Route path="/mana-admin/dashboard" element={<AdminDashboard />} />
+        {/* Original admin paths kept working for existing bookmarks. */}
         <Route path="/admin" element={<AdminLogin />} />
         <Route path="/admin/login" element={<AdminLogin />} />
         <Route path="/admin/dashboard" element={<AdminDashboard />} />
