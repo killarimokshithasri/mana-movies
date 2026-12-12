@@ -1828,7 +1828,7 @@ h3 {
   cursor: pointer;
   display: grid;
   place-items: center;
-  transition: background 0.2s ease, transform 0.2s ease;
+  transition: background 0.2s ease, transform 0.2s ease, opacity 0.25s ease;
 }
 .vp-bigplay:hover {
   background: rgba(229, 9, 20, 0.9);
@@ -1861,6 +1861,30 @@ h3 {
 .vp-bar {
   padding: 10px 12px 12px;
   background: linear-gradient(180deg, rgba(10, 10, 10, 0.96), #0b0b0b);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+/* Auto-hidden controls: fade out, keep the movie playing and drop the cursor. */
+.vp-controls-hidden {
+  cursor: none;
+}
+.vp-controls-hidden .vp-video,
+.vp-controls-hidden .vp-stage {
+  cursor: none;
+}
+.vp-controls-hidden .vp-bar {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+.vp-controls-hidden .vp-bigplay {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vp-bar,
+  .vp-bigplay {
+    transition-duration: 0.01s;
+  }
 }
 .vp-seek {
   position: relative;
