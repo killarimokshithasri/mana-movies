@@ -205,3 +205,42 @@ test('unrelated id is not a valid movie', async () => {
   const res = await fetch(`${base}/api/movies/${crypto.randomUUID()}`);
   assert.equal(res.status, 404);
 });
+
+test('admin username can be changed and used to sign in', async () => {
+  const login = await fetch(`${base}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'TestAdminPass123' })
+  });
+  assert.equal(login.status, 200);
+  const sessionCookie = login.headers.get('set-cookie').split(';')[0];
+
+  const change = await fetch(`${base}/api/admin/username`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+    body: JSON.stringify({ currentPassword: 'TestAdminPass123', username: 'mana-movies' })
+  });
+  assert.equal(change.status, 200);
+  assert.equal((await change.json()).username, 'mana-movies');
+
+  const oldName = await fetch(`${base}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'TestAdminPass123' })
+  });
+  assert.equal(oldName.status, 401);
+
+  const newName = await fetch(`${base}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'mana-movies', password: 'TestAdminPass123' })
+  });
+  assert.equal(newName.status, 200);
+
+  const wrongPassword = await fetch(`${base}/api/admin/username`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: sessionCookie },
+    body: JSON.stringify({ currentPassword: 'not-the-password', username: 'other-name' })
+  });
+  assert.equal(wrongPassword.status, 401);
+});
