@@ -30,6 +30,9 @@ import {
   STATUSES,
   updateMovie
 } from '../movies.js';
+import { consumeUpload, listSessions, uploadStats } from '../uploads.js';
+import { listLogs } from '../logs.js';
+import { enqueue, jobStats } from '../jobs.js';
 
 const router = express.Router();
 
@@ -210,19 +213,49 @@ router.post('/movies', requireAuth, assignUploadId, uploadFields, async (req, re
 
     const poster = pickFile(files, 'poster');
     const video = pickFile(files, 'video');
+    const uploadId = cleanString(req.body?.uploadId, 64);
     const patch = {};
 
-    if (poster) {
-      patch.poster_file = await storeUpload(poster, row.id, 'poster');
-      patch.poster_mime = poster.mimetype;
-    }
-    if (video) {
-      patch.video_file = await storeUpload(video, row.id, 'video');
-      patch.video_mime = video.mimetype;
-      patch.video_size = video.size;
+    try {
+      if (poster) {
+        patch.poster_file = await storeUpload(poster, row.id, 'poster');
+        patch.poster_mime = poster.mimetype;
+      }
+
+      if (uploadId && video) {
+        throw new UploadError('Send the video either as a resumable upload or as a direct file, not both.');
+      }
+
+      if (uploadId) {
+        // Only a fully uploaded, checksum-verified session can be attached, so a
+        // half-uploaded video can never be saved as if it were complete.
+        const consumed = await consumeUpload(uploadId, row.id);
+        patch.video_file = consumed.fileName;
+        patch.video_mime = consumed.mime;
+        patch.video_size = consumed.size;
+        patch.video_sha256 = consumed.sha256;
+        patch.video_verified = 1;
+      } else if (video) {
+        patch.video_file = await storeUpload(video, row.id, 'video');
+        patch.video_mime = video.mimetype;
+        patch.video_size = video.size;
+        patch.video_verified = 0;
+      }
+    } catch (err) {
+      // No orphan draft row when the video could not be attached.
+      deleteMovieRow(row.id);
+      throw err;
     }
 
     const saved = Object.keys(patch).length ? updateMovie(row.id, patch) : row;
+    if (patch.video_file) {
+      enqueue('verify-video', {
+        movieId: row.id,
+        fileName: patch.video_file,
+        expectedSha256: patch.video_sha256 || null,
+        size: patch.video_size
+      });
+    }
     await removeTempList(files);
     return res.status(201).json({ movie: serialize(saved) });
   } catch (err) {
@@ -255,19 +288,46 @@ router.put('/movies/:id', requireAuth, assignUploadId, uploadFields, async (req,
       await deleteStored(existing.poster_file);
     }
 
-    if (video) {
+    const uploadId = cleanString(req.body?.uploadId, 64);
+
+    if (uploadId && video) {
+      await removeTempList(files);
+      return res.status(400).json({ error: 'Send the video either as a resumable upload or as a direct file, not both.' });
+    }
+
+    if (uploadId) {
+      const consumed = await consumeUpload(uploadId, existing.id);
+      patch.video_file = consumed.fileName;
+      patch.video_mime = consumed.mime;
+      patch.video_size = consumed.size;
+      patch.video_sha256 = consumed.sha256;
+      patch.video_verified = 1;
+      if (existing.video_file) await deleteStored(existing.video_file);
+    } else if (video) {
       patch.video_file = await storeUpload(video, existing.id, 'video');
       patch.video_mime = video.mimetype;
       patch.video_size = video.size;
+      patch.video_verified = 0;
+      patch.video_sha256 = null;
       if (existing.video_file) await deleteStored(existing.video_file);
     } else if (String(req.body?.removeVideo || '') === '1' && existing.video_file) {
       patch.video_file = null;
       patch.video_mime = null;
       patch.video_size = null;
+      patch.video_sha256 = null;
+      patch.video_verified = 0;
       await deleteStored(existing.video_file);
     }
 
     const saved = updateMovie(existing.id, patch);
+    if (patch.video_file && (uploadId || video)) {
+      enqueue('verify-video', {
+        movieId: existing.id,
+        fileName: patch.video_file,
+        expectedSha256: patch.video_sha256 || null,
+        size: patch.video_size
+      });
+    }
     await removeTempList(files);
     return res.json({ movie: serialize(saved) });
   } catch (err) {
@@ -293,6 +353,19 @@ router.delete('/movies/:id', requireAuth, async (req, res) => {
   if (removed.poster_file) await deleteStored(removed.poster_file);
   if (removed.video_file) await deleteStored(removed.video_file);
   return res.json({ ok: true, id: removed.id, title: removed.title });
+});
+
+router.get('/uploads', requireAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ uploads: listSessions({ limit: 20 }), uploadStats: uploadStats(), jobs: jobStats() });
+});
+
+router.get('/logs', requireAuth, (req, res) => {
+  const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+  const level = cleanString(req.query.level, 10) || null;
+  const uploadId = cleanString(req.query.uploadId, 64) || null;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ logs: listLogs({ limit, level, uploadId }) });
 });
 
 export { SESSION_COOKIE };
