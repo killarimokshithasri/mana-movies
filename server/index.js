@@ -10,6 +10,7 @@ import { flush } from './db.js';
 import { cleanupStaleParts, cleanupTempDir } from './storage.js';
 import { sweepExpiredSessions } from './uploads.js';
 import { startJobs } from './jobs.js';
+import { seedSampleMovies } from './seed.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
