@@ -30,11 +30,27 @@ import {
   STATUSES,
   updateMovie
 } from '../movies.js';
-import { consumeUpload, listSessions, uploadStats } from '../uploads.js';
-import { listLogs } from '../logs.js';
+import { consumeUpload, listSessions, uploadStats, attachRemoteUpload, completeRemoteSession, findSession, discardSession, isAllowedVideoMime } from '../uploads.js';
+import { listLogs, logEvent } from '../logs.js';
 import { enqueue, jobStats } from '../jobs.js';
+import { PARALLEL_CHUNKS, S3_PART_BYTES, isCloudStorageConfigured, storageInfo } from '../config.js';
+import * as cloud from '../s3.js';
 
 const router = express.Router();
+
+/**
+ * Delete a movie's video wherever it actually lives: a cloud object when the
+ * movie is cloud-backed, otherwise the local file. Failures are logged but never
+ * block removing the row.
+ */
+async function removeVideoObject(row) {
+  if (!row) return;
+  if (row.video_provider === 's3' && row.video_key) {
+    if (cloud.isConfigured()) await cloud.deleteObject(row.video_key).catch(() => {});
+    return;
+  }
+  if (row.video_file) await deleteStored(row.video_file);
+}
 
 const MAX_YEAR = 2100;
 const MIN_YEAR = 1900;
@@ -302,21 +318,21 @@ router.put('/movies/:id', requireAuth, assignUploadId, uploadFields, async (req,
       patch.video_size = consumed.size;
       patch.video_sha256 = consumed.sha256;
       patch.video_verified = 1;
-      if (existing.video_file) await deleteStored(existing.video_file);
+      if (existing.video_file || existing.video_key) await removeVideoObject(existing);
     } else if (video) {
       patch.video_file = await storeUpload(video, existing.id, 'video');
       patch.video_mime = video.mimetype;
       patch.video_size = video.size;
       patch.video_verified = 0;
       patch.video_sha256 = null;
-      if (existing.video_file) await deleteStored(existing.video_file);
+      if (existing.video_file || existing.video_key) await removeVideoObject(existing);
     } else if (String(req.body?.removeVideo || '') === '1' && existing.video_file) {
       patch.video_file = null;
       patch.video_mime = null;
       patch.video_size = null;
       patch.video_sha256 = null;
       patch.video_verified = 0;
-      await deleteStored(existing.video_file);
+      await removeVideoObject(existing);
     }
 
     const saved = updateMovie(existing.id, patch);
@@ -351,13 +367,170 @@ router.delete('/movies/:id', requireAuth, async (req, res) => {
   const removed = deleteMovieRow(req.params.id);
   if (!removed) return res.status(404).json({ error: 'Movie not found.' });
   if (removed.poster_file) await deleteStored(removed.poster_file);
-  if (removed.video_file) await deleteStored(removed.video_file);
+  await removeVideoObject(removed);
   return res.json({ ok: true, id: removed.id, title: removed.title });
+});
+
+/** Real limits for the dashboard: 30 GB ceiling, chunk size, parallel slots. */
+router.get('/storage', requireAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ storage: storageInfo() });
+});
+
+/**
+ * Start a cloud (S3-compatible) multipart upload. The browser then PUTs each
+ * part straight to the bucket with a presigned URL, so no video byte passes
+ * through this container and files far larger than the container disk work.
+ */
+router.post('/storage/sessions', requireAuth, async (req, res, next) => {
+  try {
+    if (!isCloudStorageConfigured()) {
+      return res.status(400).json({
+        error:
+          'Cloud storage is not configured yet. Add S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY in Settings, then retry.'
+      });
+    }
+    const filename = cleanString(req.body?.filename, 200) || 'video.mp4';
+    const mime = String(req.body?.filetype || '').toLowerCase().slice(0, 120);
+    const length = Number(req.body?.length);
+    if (!Number.isFinite(length) || length <= 0) {
+      return res.status(400).json({ error: 'A positive file length is required.' });
+    }
+    if (mime && !isAllowedVideoMime(mime)) {
+      return res.status(415).json({ error: 'That file type is not an allowed video format.' });
+    }
+    if (length > storageInfo().maxVideoBytes) {
+      return res.status(413).json({ error: `Video is larger than the ${Math.round(storageInfo().maxVideoBytes / 1024 ** 3)} GB limit.` });
+    }
+
+    const session = await createUploadSession({
+      kind: 'video',
+      filename,
+      mime,
+      length,
+      fingerprint: cleanString(req.body?.fingerprint, 200) || null,
+      expectedSha256: null,
+      partSize: S3_PART_BYTES
+    });
+    const key = cloud.objectKey(session.id, filename);
+    const remoteUploadId = await cloud.createMultipartUpload(key, mime || 'application/octet-stream');
+    attachRemoteUpload(session.id, { provider: 's3', key, uploadId: remoteUploadId, partSize: S3_PART_BYTES });
+
+    logEvent('info', 'upload.cloud_started', `Cloud multipart upload started for ${filename}`, {
+      uploadId: session.id,
+      detail: { key, length }
+    });
+
+    return res.status(201).json({
+      mode: 's3',
+      uploadId: session.id,
+      key,
+      length,
+      partSize: S3_PART_BYTES,
+      parallelChunks: PARALLEL_CHUNKS,
+      parts: []
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** Which parts the bucket already holds, so a reload resumes instead of restarting. */
+router.get('/storage/sessions/:id', requireAuth, async (req, res, next) => {
+  try {
+    const session = findSession(req.params.id);
+    if (!session || session.provider !== 's3') return res.status(404).json({ error: 'Cloud upload session not found.' });
+    const parts = session.remoteUploadId ? await cloud.listParts(session.remoteKey, session.remoteUploadId) : [];
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      mode: 's3',
+      uploadId: session.id,
+      status: session.status,
+      length: session.length,
+      partSize: session.partSize || S3_PART_BYTES,
+      parts: parts.map((part) => ({ partNumber: part.partNumber, bytes: part.size }))
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** Presigned PUT URL for one part, valid for six hours. */
+router.post('/storage/sessions/:id/parts', requireAuth, (req, res) => {
+  const session = findSession(req.params.id);
+  if (!session || session.provider !== 's3') return res.status(404).json({ error: 'Cloud upload session not found.' });
+  if (session.status !== 'in_progress') return res.status(409).json({ error: 'This upload is no longer accepting chunks.' });
+
+  const partNumber = Number(req.body?.partNumber);
+  if (!Number.isInteger(partNumber) || partNumber < 0) {
+    return res.status(400).json({ error: 'partNumber must be a non-negative integer.' });
+  }
+  const partSize = session.partSize || S3_PART_BYTES;
+  const start = partNumber * partSize;
+  const bytes = Math.min(partSize, session.length - start);
+  if (bytes <= 0) return res.status(400).json({ error: 'partNumber is beyond the end of the file.' });
+
+  return res.json({
+    url: cloud.presignPart(session.remoteKey, session.remoteUploadId, partNumber),
+    partNumber,
+    start,
+    bytes
+  });
+});
+
+/** Complete the multipart upload and prove the object really landed. */
+router.post('/storage/sessions/:id/complete', requireAuth, async (req, res, next) => {
+  try {
+    const session = findSession(req.params.id);
+    if (!session || session.provider !== 's3') return res.status(404).json({ error: 'Cloud upload session not found.' });
+    if (session.status === 'completed' || session.status === 'finalized') {
+      return res.json({ ok: true, uploadId: session.id, key: session.remoteKey, size: session.length, status: session.status });
+    }
+
+    const parts = await cloud.listParts(session.remoteKey, session.remoteUploadId);
+    const partSize = session.partSize || S3_PART_BYTES;
+    const expectedParts = Math.ceil(session.length / partSize);
+    const received = parts.reduce((total, part) => total + part.size, 0);
+    if (parts.length < expectedParts || received !== session.length) {
+      return res.status(400).json({
+        error: `The upload is incomplete: ${received} of ${session.length} bytes are stored. Resume the upload before saving.`,
+        received,
+        expected: session.length
+      });
+    }
+
+    await cloud.completeMultipartUpload(
+      session.remoteKey,
+      session.remoteUploadId,
+      parts.map((part) => ({ partNumber: part.partNumber, etag: part.etag }))
+    );
+    const head = await cloud.headObject(session.remoteKey);
+    if (head.size !== session.length) {
+      return res.status(502).json({ error: `Stored object is ${head.size} bytes but ${session.length} were expected.` });
+    }
+
+    completeRemoteSession(session.id, { size: session.length, integrity: 'multipart+etag' });
+    logEvent('info', 'upload.cloud_completed', `Cloud upload verified (${head.size} bytes)`, {
+      uploadId: session.id,
+      detail: { key: session.remoteKey, etag: head.etag }
+    });
+    return res.json({ ok: true, uploadId: session.id, key: session.remoteKey, size: head.size, etag: head.etag });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/storage/sessions/:id', requireAuth, async (req, res) => {
+  const session = findSession(req.params.id);
+  if (!session || session.provider !== 's3') return res.status(404).json({ error: 'Cloud upload session not found.' });
+  if (session.remoteUploadId) await cloud.abortMultipartUpload(session.remoteKey, session.remoteUploadId).catch(() => {});
+  discardSession(session.id);
+  return res.json({ ok: true });
 });
 
 router.get('/uploads', requireAuth, (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ uploads: listSessions({ limit: 20 }), uploadStats: uploadStats(), jobs: jobStats() });
+  res.json({ uploads: listSessions({ limit: 20 }), uploadStats: uploadStats(), jobs: jobStats(), storage: storageInfo() });
 });
 
 router.get('/logs', requireAuth, (req, res) => {
