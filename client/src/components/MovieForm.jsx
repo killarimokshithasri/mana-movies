@@ -20,7 +20,7 @@ const EMPTY = {
   status: 'draft'
 };
 
-const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 30 * 1024 * 1024 * 1024;
 const IN_FLIGHT = [UPLOAD_STATUS.connecting, UPLOAD_STATUS.uploading, UPLOAD_STATUS.resuming, UPLOAD_STATUS.reconnecting];
 
 const STATUS_LABEL = {
@@ -118,7 +118,7 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
       return;
     }
     if (file.size > MAX_VIDEO_BYTES) {
-      setError('Videos can be up to 2 GB. Please compress or split the file.');
+      setError('Videos can be up to 30 GB. Please split larger files before uploading.');
       return;
     }
 
@@ -363,7 +363,7 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
             <div className="upload-block">
               <div className="upload-head">
                 <span className="label">Movie video file</span>
-                <span className="hint">MP4, WEBM, OGG, MOV, M4V or MKV · up to 2 GB · resumable</span>
+                <span className="hint">MP4, MKV, MOV, AVI or WEBM · up to 30 GB · parallel resumable upload</span>
               </div>
               <div className="upload-actions">
                 <input
@@ -371,7 +371,7 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
                   id="video-input"
                   className="file-input"
                   type="file"
-                  accept="video/mp4,video/webm,video/ogg,video/quicktime,video/x-m4v,video/mpeg,video/x-matroska"
+                  accept="video/mp4,video/webm,video/ogg,video/quicktime,video/x-m4v,video/mpeg,video/x-matroska,video/x-msvideo,video/avi,.mp4,.mkv,.mov,.avi,.webm,.m4v,.mpg,.mpeg"
                   onChange={(event) => chooseVideo(event.target.files?.[0] || null)}
                   disabled={busy}
                 />
