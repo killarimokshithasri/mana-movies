@@ -287,6 +287,17 @@ export class ResumableUpload {
     }
   }
 
+  /** Forget a finished upload once it has been attached to a movie. */
+  forget() {
+    if (this.fingerprint) clearStoredSession(this.fingerprint);
+    this.session = null;
+    this.offset = 0;
+    this.speedBps = 0;
+    this.status = UPLOAD_STATUS.idle;
+    this.message = '';
+    this.emit();
+  }
+
   persist() {
     if (!this.fingerprint) return;
     writeStoredSession(this.fingerprint, {
