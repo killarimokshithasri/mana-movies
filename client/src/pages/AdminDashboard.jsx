@@ -39,6 +39,9 @@ export default function AdminDashboard() {
   const [passwordForm, setPasswordForm] = useState({ current: '', next: '', confirm: '' });
   const [passwordMsg, setPasswordMsg] = useState({ type: '', text: '' });
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [usernameForm, setUsernameForm] = useState({ current: '', next: '' });
+  const [usernameMsg, setUsernameMsg] = useState({ type: '', text: '' });
+  const [usernameBusy, setUsernameBusy] = useState(false);
 
   const handleAuthError = useCallback(
     (err) => {
@@ -172,6 +175,24 @@ export default function AdminDashboard() {
       }
     } finally {
       setPasswordBusy(false);
+    }
+  };
+
+  const submitUsername = async (event) => {
+    event.preventDefault();
+    setUsernameMsg({ type: '', text: '' });
+    setUsernameBusy(true);
+    try {
+      const data = await api.changeUsername(usernameForm.current, usernameForm.next.trim());
+      setSession((prev) => ({ ...(prev || {}), username: data.username }));
+      setUsernameForm({ current: '', next: '' });
+      setUsernameMsg({ type: 'success', text: `Username updated. Sign in as “${data.username}” from now on.` });
+    } catch (err) {
+      if (!handleAuthError(err)) {
+        setUsernameMsg({ type: 'error', text: err.message || 'Could not update the username.' });
+      }
+    } finally {
+      setUsernameBusy(false);
     }
   };
 
@@ -422,6 +443,48 @@ export default function AdminDashboard() {
         {tab === 'account' ? (
           <section>
             <h1 className="admin-title">Account</h1>
+            <div className="card narrow">
+              <h2 className="card-title">Change admin username</h2>
+              <form onSubmit={submitUsername}>
+                <label className="field">
+                  <span className="label">New username</span>
+                  <input
+                    className="input"
+                    type="text"
+                    autoComplete="username"
+                    value={usernameForm.next}
+                    onChange={(event) =>
+                      setUsernameForm((prev) => ({ ...prev, next: event.target.value }))
+                    }
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span className="label">Current password</span>
+                  <input
+                    className="input"
+                    type="password"
+                    autoComplete="current-password"
+                    value={usernameForm.current}
+                    onChange={(event) =>
+                      setUsernameForm((prev) => ({ ...prev, current: event.target.value }))
+                    }
+                    required
+                  />
+                </label>
+                {usernameMsg.text ? (
+                  <div
+                    className={`notice ${usernameMsg.type === 'error' ? 'notice-error' : 'notice-success'}`}
+                    role="status"
+                  >
+                    {usernameMsg.text}
+                  </div>
+                ) : null}
+                <button type="submit" className="btn btn-primary" disabled={usernameBusy}>
+                  {usernameBusy ? 'Updating…' : 'Update username'}
+                </button>
+              </form>
+            </div>
             <div className="card narrow">
               <h2 className="card-title">Change admin password</h2>
               <form onSubmit={submitPassword}>
