@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { storedPath } from '../storage.js';
 import { listPublished, serialize, findById } from '../movies.js';
 import { optionalAuth } from '../auth.js';
+import { isCloudStorageConfigured } from '../config.js';
+import { objectUrl } from '../s3.js';
 
 const router = express.Router();
 
@@ -104,6 +106,15 @@ router.get('/media/video/:id', optionalAuth, (req, res) => {
   const row = findById(req.params.id);
   if (!row || !row.video_file) return res.status(404).json({ error: 'Video not found.' });
   if (row.status !== 'published' && !req.admin) return res.status(404).json({ error: 'Video not found.' });
+
+  // Cloud-backed video: hand the player a signed/CDN URL so the bytes stream
+  // from object storage (which answers Range requests itself) and never pass
+  // through this container.
+  if (row.video_provider === 's3' && row.video_key && isCloudStorageConfigured()) {
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    return res.redirect(302, objectUrl(row.video_key, 21600));
+  }
+
   return sendMedia(req, res, { fileName: row.video_file, mime: row.video_mime, sizeHint: row.video_size });
 });
 
