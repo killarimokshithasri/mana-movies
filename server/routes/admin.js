@@ -30,7 +30,7 @@ import {
   STATUSES,
   updateMovie
 } from '../movies.js';
-import { consumeUpload, listSessions, uploadStats, attachRemoteUpload, completeRemoteSession, findSession, discardSession, isAllowedVideoMime } from '../uploads.js';
+import { consumeUpload, listSessions, uploadStats, attachRemoteUpload, completeRemoteSession, findSession, discardSession, isAllowedVideoMime, createSession as createUploadSession } from '../uploads.js';
 import { listLogs, logEvent } from '../logs.js';
 import { enqueue, jobStats } from '../jobs.js';
 import { PARALLEL_CHUNKS, S3_PART_BYTES, isCloudStorageConfigured, storageInfo } from '../config.js';
