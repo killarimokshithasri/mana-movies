@@ -52,6 +52,8 @@ test('health endpoint reports ok', async () => {
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.status, 'ok');
+  assert.equal(body.ok, true);
+  assert.equal(body.service, 'mana-telugu-cinema');
 });
 
 test('admin API rejects unauthenticated requests', async () => {
