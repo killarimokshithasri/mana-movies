@@ -131,6 +131,12 @@ router.get('/session', requireAuth, (req, res) => {
 });
 
 router.post('/password', requireAuth, (req, res) => {
+  const currentPassword = String(req.body?.currentPassword ?? '');
+  const newPassword = String(req.body?.newPassword ?? '');
+
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'Current and new password are required.' });
+  }
   if (!checkPassword(currentPassword)) {
     return res.status(401).json({ error: 'Current password is incorrect.' });
   }
@@ -144,6 +150,25 @@ router.post('/password', requireAuth, (req, res) => {
   updatePassword(newPassword);
   destroyOtherSessions(req.admin.token);
   return res.json({ ok: true, usingDefaultPassword: isDefaultPasswordActive() });
+});
+
+router.post('/username', requireAuth, (req, res) => {
+  const currentPassword = String(req.body?.currentPassword ?? '');
+  const username = cleanString(req.body?.username, 80);
+
+  if (!currentPassword || !username) {
+    return res.status(400).json({ error: 'Current password and a new username are required.' });
+  }
+  if (!checkPassword(currentPassword)) {
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+
+  try {
+    const saved = setAdminUsername(username);
+    return res.json({ ok: true, username: saved });
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message });
+  }
 });
 
 /* ------------------------------- movies ------------------------------- */

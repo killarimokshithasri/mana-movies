@@ -82,6 +82,14 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ currentPassword, newPassword })
     }).then(parseResponse);
+  },
+  changeUsername(currentPassword, username) {
+    return fetch('/api/admin/username', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, username })
+    }).then(parseResponse);
   }
 };
 
