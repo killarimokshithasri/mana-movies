@@ -228,7 +228,7 @@ export default function AdminDashboard() {
       <main className="admin-main">
         {session.usingDefaultPassword ? (
           <div className="notice notice-warning">
-            You are still using the default admin password. Change it in the <strong>Account</strong> tab to
+            You are still using the starter admin password. Set your own in the <strong>Account</strong> tab to
             keep the dashboard secure.
           </div>
         ) : null}

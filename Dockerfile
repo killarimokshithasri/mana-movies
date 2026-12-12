@@ -13,6 +13,8 @@ WORKDIR /app
 COPY --from=build /app ./
 ENV NODE_ENV=production
 ENV PORT=3000
+# Uploaded posters/videos and the SQLite database live here.
+ENV DATA_DIR=/app/data
 EXPOSE 3000
 # IMPORTANT: your server MUST listen on 0.0.0.0 and process.env.PORT.
 RUN mkdir -p /app /home/appjet && chown -R 10001:10001 /app /home/appjet

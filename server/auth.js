@@ -1,11 +1,15 @@
 import crypto from 'node:crypto';
-import { run, get, getSetting, setSetting } from './db.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR, run, get, getSetting, setSetting } from './db.js';
 
 export const SESSION_COOKIE = 'mtc_admin';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 const PASSWORD_KEY = 'admin_password_hash';
+const ENV_FINGERPRINT_KEY = 'admin_env_password_fingerprint';
+const GENERATED_KEY = 'admin_password_generated';
+const PASSWORD_FILE = path.join(DATA_DIR, 'admin-password.txt');
 
-export const DEFAULT_PASSWORD = 'ManaTelugu@2026';
 export const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').trim() || 'admin';
 const ENV_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
@@ -32,32 +36,62 @@ function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(candidate, expected);
 }
 
-/** Seed (or refresh) the admin password hash. ADMIN_PASSWORD env wins when set. */
+function generatePassword() {
+  // 24 URL-safe characters from 18 random bytes: high entropy, easy to copy.
+  return crypto.randomBytes(18).toString('base64url');
+}
+
+/**
+ * Seed the admin password.
+ * - ADMIN_PASSWORD (Settings env var) wins, and is re-applied when its value changes.
+ * - Otherwise a strong random password is generated once and written to
+ *   DATA_DIR/admin-password.txt + the server log. No password ships in source.
+ */
 export function ensureAdminSeed() {
   const stored = getSetting(PASSWORD_KEY);
+
   if (ENV_PASSWORD) {
-    if (!stored || !verifyPassword(ENV_PASSWORD, stored)) {
+    const fingerprint = crypto.createHash('sha256').update(ENV_PASSWORD).digest('hex');
+    if (!stored || getSetting(ENV_FINGERPRINT_KEY) !== fingerprint) {
       setSetting(PASSWORD_KEY, hashPassword(ENV_PASSWORD));
+      setSetting(ENV_FINGERPRINT_KEY, fingerprint);
+      setSetting(GENERATED_KEY, '0');
+      console.log('[auth] admin password loaded from ADMIN_PASSWORD.');
     }
     return;
   }
-  if (!stored) {
-    setSetting(PASSWORD_KEY, hashPassword(DEFAULT_PASSWORD));
+
+  if (stored) return;
+
+  const password = generatePassword();
+  setSetting(PASSWORD_KEY, hashPassword(password));
+  setSetting(GENERATED_KEY, '1');
+  try {
+    fs.writeFileSync(PASSWORD_FILE, `${password}\n`, { mode: 0o600 });
+  } catch (err) {
+    console.error('[auth] could not write the generated password file', err);
   }
+  console.log(`[auth] generated admin password for user "${ADMIN_USERNAME}": ${password}`);
+  console.log('[auth] set ADMIN_PASSWORD in Settings to choose your own password.');
 }
 
 export function checkPassword(password) {
   return verifyPassword(password, getSetting(PASSWORD_KEY));
 }
 
+/** True while the password is still the auto-generated starter (not owner-chosen). */
 export function isDefaultPasswordActive() {
-  if (ENV_PASSWORD) return ENV_PASSWORD === DEFAULT_PASSWORD;
-  const stored = getSetting(PASSWORD_KEY);
-  return Boolean(stored) && verifyPassword(DEFAULT_PASSWORD, stored);
+  return getSetting(GENERATED_KEY) === '1';
 }
 
 export function updatePassword(newPassword) {
   setSetting(PASSWORD_KEY, hashPassword(newPassword));
+  setSetting(GENERATED_KEY, '0');
+  try {
+    fs.rmSync(PASSWORD_FILE, { force: true });
+  } catch {
+    /* ignore */
+  }
 }
 
 export function parseCookies(header = '') {
