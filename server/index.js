@@ -4,9 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import publicRoutes from './routes/public.js';
 import adminRoutes from './routes/admin.js';
+import tusRoutes from './tus.js';
 import { ensureAdminSeed } from './auth.js';
 import { flush } from './db.js';
 import { cleanupStaleParts, cleanupTempDir } from './storage.js';
+import { sweepExpiredSessions } from './uploads.js';
+import { startJobs } from './jobs.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -19,6 +22,8 @@ export function createApp() {
   // Recover space from uploads that were interrupted by a previous restart.
   void cleanupStaleParts();
   void cleanupTempDir();
+  // Drop upload sessions whose window has passed; their partial bytes go too.
+  void sweepExpiredSessions();
 
   const app = express();
   app.disable('x-powered-by');
@@ -30,6 +35,10 @@ export function createApp() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+
+  // Resumable (TUS) uploads are mounted BEFORE the JSON body parsers: each
+  // chunk arrives as a raw octet stream and must reach the handler unparsed.
+  app.use('/api/admin/uploads', tusRoutes);
 
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
@@ -119,9 +128,23 @@ if (isMain) {
     console.log(`MANA TELUGU CINEMA listening on http://0.0.0.0:${port}`);
   });
 
+  // A chunk of a large video can legitimately take minutes on a slow uplink, so
+  // the request timeout must not cut an in-flight chunk short. Headers still
+  // have a short limit, and idle keep-alive connections are recycled.
+  server.requestTimeout = 15 * 60 * 1000;
+  server.headersTimeout = 65 * 1000;
+  server.keepAliveTimeout = 75 * 1000;
+
+  // Background verification/probing so the dashboard never waits on disk work.
+  const stopJobs = startJobs();
+  const sweep = setInterval(() => void sweepExpiredSessions(), 30 * 60 * 1000);
+  if (typeof sweep.unref === 'function') sweep.unref();
+
   // Write any pending database change before the container stops.
   const shutdown = (signal) => {
     console.log(`[server] ${signal} received, flushing database`);
+    stopJobs();
+    clearInterval(sweep);
     server.close(() => {
       void flush().finally(() => process.exit(0));
     });
