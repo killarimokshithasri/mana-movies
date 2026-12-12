@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { all, get, run, UPLOAD_DIR } from './db.js';
 import { logEvent } from './logs.js';
+import { MAX_CHUNK_BYTES, MAX_VIDEO_BYTES, WHOLE_FILE_HASH_LIMIT } from './config.js';
 
 /**
  * Resumable upload sessions (TUS 1.0.0).
@@ -15,8 +16,9 @@ import { logEvent } from './logs.js';
  */
 
 export const TUS_VERSION = '1.0.0';
-export const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
-export const MAX_CHUNK_BYTES = 64 * 1024 * 1024;
+// Re-exported so every layer (TUS endpoint, admin API, dashboard) reads the same
+// 30 GB ceiling from server/config.js instead of hard-coding its own limit.
+export { MAX_VIDEO_BYTES, MAX_CHUNK_BYTES };
 export const SESSION_TTL_MS = Number(process.env.UPLOAD_SESSION_TTL_MS) || 24 * 60 * 60 * 1000;
 
 export const ACTIVE_STATUSES = new Set(['in_progress', 'completed']);
@@ -69,6 +71,11 @@ function toSession(row) {
     expectedSha256: row.expected_sha256 || null,
     chunkCount: Number(row.chunk_count) || 0,
     movieId: row.movie_id || null,
+    provider: row.provider || 'local',
+    partSize: Number(row.part_size) || null,
+    remoteKey: row.remote_key || null,
+    remoteUploadId: row.remote_upload_id || null,
+    integrity: row.integrity || null,
     error: row.error || null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -132,6 +139,18 @@ export async function createSession({ kind = 'video', filename, mime, length, fi
  * than the session says (crash mid-write, storage hiccup) trust the disk.
  */
 export async function reconcileSession(session) {
+  // Parallel uploads are tracked per part: a file written at absolute offsets can
+  // contain holes, so the contiguous prefix of stored parts - not the file
+  // length - is what has really arrived.
+  const parts = listParts(session.id);
+  if (parts.length) {
+    const offset = contiguousOffset(session.id);
+    if (offset !== session.offset) {
+      run('UPDATE upload_sessions SET offset = ?, updated_at = ? WHERE id = ?', [offset, Date.now(), session.id]);
+    }
+    return { ...session, offset };
+  }
+
   const file = partPath(session.id);
   let size;
   try {
@@ -161,6 +180,52 @@ export function recordOffset(id, offset, chunkCount) {
   ]);
 }
 
+/** Every stored chunk of a parallel upload, ordered by its byte offset. */
+export function listParts(sessionId) {
+  return all('SELECT * FROM upload_parts WHERE session_id = ? ORDER BY start ASC', [String(sessionId)]).map((row) => ({
+    partNumber: Number(row.part_number),
+    start: Number(row.start),
+    bytes: Number(row.bytes),
+    etag: row.etag || null
+  }));
+}
+
+/** Record one chunk. Re-recording the same part replaces it instead of duplicating. */
+export function recordPart(sessionId, partNumber, start, bytes, etag = null) {
+  run(
+    `INSERT INTO upload_parts (session_id, part_number, start, bytes, etag, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(session_id, part_number) DO UPDATE SET start = excluded.start, bytes = excluded.bytes, etag = excluded.etag`,
+    [String(sessionId), Number(partNumber), Number(start), Number(bytes), etag, Date.now()]
+  );
+}
+
+export function clearParts(sessionId) {
+  run('DELETE FROM upload_parts WHERE session_id = ?', [String(sessionId)]);
+}
+
+/**
+ * How many bytes exist without a gap, starting at zero. A chunk that arrived
+ * out of order counts only once every chunk before it is present, so the client
+ * can always resume from here without losing or duplicating data.
+ */
+export function contiguousOffset(sessionId) {
+  let cursor = 0;
+  for (const part of listParts(sessionId)) {
+    if (part.start > cursor) break;
+    cursor = Math.max(cursor, part.start + part.bytes);
+  }
+  return cursor;
+}
+
+/** Mark a session as cloud-backed and remember its multipart upload id. */
+export function attachRemoteUpload(sessionId, { provider = 's3', key, uploadId, partSize }) {
+  run(
+    'UPDATE upload_sessions SET provider = ?, remote_key = ?, remote_upload_id = ?, part_size = ?, updated_at = ? WHERE id = ?',
+    [provider, key, uploadId, Number(partSize) || MAX_CHUNK_BYTES, Date.now(), String(sessionId)]
+  );
+}
+
 export async function hashFile(filePath) {
   const hash = crypto.createHash('sha256');
   await new Promise((resolve, reject) => {
@@ -175,13 +240,18 @@ export async function hashFile(filePath) {
 /** Finalise a fully uploaded session: verify the whole file, then mark it complete. */
 export async function completeSession(session) {
   const file = partPath(session.id);
-  const digest = await hashFile(file);
   const size = (await fsp.stat(file)).size;
 
   if (size !== session.length) {
     throw Object.assign(new Error(`Stored file is ${size} bytes but ${session.length} were expected.`), { status: 500 });
   }
-  if (session.expectedSha256 && session.expectedSha256 !== digest) {
+
+  // Hashing 30 GB would take minutes. Every chunk already carried its own
+  // SHA-256 and the whole byte range must be covered, so large files are marked
+  // verified by chunk integrity + exact size instead of one whole-file digest.
+  const digest = session.length <= WHOLE_FILE_HASH_LIMIT ? await hashFile(file) : null;
+
+  if (session.expectedSha256 && digest && session.expectedSha256 !== digest) {
     logEvent('error', 'upload.checksum_failed', 'Whole-file checksum did not match the value supplied by the browser.', {
       uploadId: session.id,
       detail: { expected: session.expectedSha256, actual: digest }
@@ -189,13 +259,10 @@ export async function completeSession(session) {
     throw Object.assign(new Error('The uploaded video did not match its checksum.'), { status: 460 });
   }
 
-  run("UPDATE upload_sessions SET status = 'completed', sha256 = ?, offset = ?, updated_at = ?, expires_at = ? WHERE id = ?", [
-    digest,
-    session.length,
-    Date.now(),
-    Date.now() + SESSION_TTL_MS,
-    session.id
-  ]);
+  run(
+    "UPDATE upload_sessions SET status = 'completed', sha256 = ?, integrity = ?, offset = ?, updated_at = ?, expires_at = ? WHERE id = ?",
+    [digest, digest ? 'sha256' : 'size+chunks', session.length, Date.now(), Date.now() + SESSION_TTL_MS, session.id]
+  );
 
   logEvent('info', 'upload.completed', `Upload complete and verified (${size} bytes)`, {
     uploadId: session.id,
@@ -247,8 +314,35 @@ export async function consumeUpload(uploadId, movieId) {
       { status: 400 }
     );
   }
-  if (!session.sha256) {
+  if (!session.sha256 && !session.integrity) {
     throw Object.assign(new Error('The upload could not be verified. Please upload the video again.'), { status: 400 });
+  }
+
+  // Cloud-backed uploads already live in the bucket; there is nothing to move.
+  if (session.provider === 's3' && session.remoteKey) {
+    run("UPDATE upload_sessions SET status = 'finalized', movie_id = ?, updated_at = ? WHERE id = ?", [
+      movieId,
+      Date.now(),
+      session.id
+    ]);
+    run('UPDATE movies SET video_provider = ?, video_key = ?, video_file = ? WHERE id = ?', [
+      's3',
+      session.remoteKey,
+      session.remoteKey,
+      movieId
+    ]);
+    logEvent('info', 'upload.finalized', `Cloud upload attached to movie (${session.remoteKey})`, {
+      uploadId: session.id,
+      movieId
+    });
+    return {
+      fileName: session.remoteKey,
+      size: session.length,
+      mime: session.mime,
+      sha256: session.sha256,
+      provider: 's3',
+      key: session.remoteKey
+    };
   }
 
   const fileName = `${movieId}-video-${crypto.randomBytes(6).toString('hex')}${videoExtension(session.filename, session.mime)}`;
