@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { formatBytes, saveMovie } from '../api.js';
+import {
+  ResumableUpload,
+  UPLOAD_STATUS,
+  formatDuration,
+  formatSpeed,
+  pendingUploads
+} from '../uploader.js';
 
 const EMPTY = {
   title: '',
@@ -13,6 +20,32 @@ const EMPTY = {
   status: 'draft'
 };
 
+const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
+const IN_FLIGHT = [UPLOAD_STATUS.connecting, UPLOAD_STATUS.uploading, UPLOAD_STATUS.resuming, UPLOAD_STATUS.reconnecting];
+
+const STATUS_LABEL = {
+  [UPLOAD_STATUS.idle]: 'Ready',
+  [UPLOAD_STATUS.connecting]: 'Connecting…',
+  [UPLOAD_STATUS.uploading]: 'Uploading',
+  [UPLOAD_STATUS.paused]: 'Paused',
+  [UPLOAD_STATUS.reconnecting]: 'Reconnecting',
+  [UPLOAD_STATUS.resuming]: 'Resuming',
+  [UPLOAD_STATUS.completed]: 'Completed',
+  [UPLOAD_STATUS.error]: 'Upload failed'
+};
+
+const EMPTY_UPLOAD = {
+  status: UPLOAD_STATUS.idle,
+  progress: 0,
+  offset: 0,
+  length: 0,
+  speedBps: 0,
+  etaSeconds: null,
+  message: '',
+  uploadId: null,
+  fileName: null
+};
+
 export default function MovieForm({ movie, onSaved, onCancel }) {
   const editing = Boolean(movie);
   const [fields, setFields] = useState(EMPTY);
@@ -21,12 +54,21 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
   const [posterPreview, setPosterPreview] = useState('');
   const [removePoster, setRemovePoster] = useState(false);
   const [removeVideo, setRemoveVideo] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const [upload, setUpload] = useState(EMPTY_UPLOAD);
+  const [interrupted, setInterrupted] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const posterInput = useRef(null);
   const videoInput = useRef(null);
+  const uploaderRef = useRef(null);
+
+  useEffect(() => {
+    const uploader = new ResumableUpload({ onUpdate: (state) => setUpload(state) });
+    uploaderRef.current = uploader;
+    setInterrupted(pendingUploads());
+    return () => uploader.dispose();
+  }, []);
 
   useEffect(() => {
     if (movie) {
@@ -50,7 +92,7 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
     setVideoFile(null);
     setRemovePoster(false);
     setRemoveVideo(false);
-    setProgress(0);
+    setUpload(EMPTY_UPLOAD);
     setError('');
     setSuccess('');
   }, [movie]);
@@ -63,6 +105,41 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
   }, [posterFile]);
 
   const set = (key) => (event) => setFields((prev) => ({ ...prev, [key]: event.target.value }));
+
+  const inFlight = IN_FLIGHT.includes(upload.status);
+  const videoUploaded = upload.status === UPLOAD_STATUS.completed && Boolean(upload.uploadId);
+
+  const chooseVideo = (file) => {
+    setError('');
+    setSuccess('');
+    if (!file) return;
+    if (file.size === 0) {
+      setError('That video file is empty.');
+      return;
+    }
+    if (file.size > MAX_VIDEO_BYTES) {
+      setError('Videos can be up to 2 GB. Please compress or split the file.');
+      return;
+    }
+
+    setVideoFile(file);
+    setRemoveVideo(false);
+
+    const uploader = uploaderRef.current;
+    if (!uploader) return;
+    // A remembered session for this exact file resumes from the stored offset.
+    uploader.attach(file);
+    setInterrupted(pendingUploads());
+    void uploader.start();
+  };
+
+  const cancelUpload = () => {
+    const uploader = uploaderRef.current;
+    if (uploader) void uploader.cancel();
+    setVideoFile(null);
+    setUpload(EMPTY_UPLOAD);
+    if (videoInput.current) videoInput.current.value = '';
+  };
 
   const submit = async (event) => {
     event.preventDefault();
@@ -81,37 +158,46 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
         return;
       }
     }
+    if (videoFile && !videoUploaded) {
+      setError(
+        'The video has not finished uploading. Wait for it to complete, or press Resume — the movie is not saved with a partial video.'
+      );
+      return;
+    }
 
     const formData = new FormData();
     Object.entries(fields).forEach(([key, value]) => formData.append(key, value));
     if (posterFile) formData.append('poster', posterFile);
-    if (videoFile) formData.append('video', videoFile);
     if (removePoster) formData.append('removePoster', '1');
     if (removeVideo) formData.append('removeVideo', '1');
+    // The video is never sent again here: the server attaches the upload session
+    // whose bytes are already stored and checksum-verified.
+    if (videoUploaded) formData.append('uploadId', upload.uploadId);
 
     setBusy(true);
-    setProgress(0);
     try {
       const data = await saveMovie({
         id: editing ? movie.id : undefined,
         formData,
-        onProgress: (value) => setProgress(value)
+        onProgress: () => {}
       });
       setSuccess(editing ? 'Movie updated successfully.' : 'Movie saved successfully.');
-      setPosterFile(null);
+      if (uploaderRef.current) uploaderRef.current.forget();
       setVideoFile(null);
+      setPosterFile(null);
+      setUpload(EMPTY_UPLOAD);
       if (posterInput.current) posterInput.current.value = '';
       if (videoInput.current) videoInput.current.value = '';
       if (onSaved) onSaved(data.movie);
     } catch (err) {
       setError(err.message || 'Could not save the movie.');
-      setProgress(0);
     } finally {
       setBusy(false);
     }
   };
 
-  const percent = Math.round(progress * 100);
+  const percent = Math.round(upload.progress);
+  const showUpload = upload.status !== UPLOAD_STATUS.idle;
 
   return (
     <form className="movie-form" onSubmit={submit}>
@@ -277,7 +363,7 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
             <div className="upload-block">
               <div className="upload-head">
                 <span className="label">Movie video file</span>
-                <span className="hint">MP4, WEBM, OGG, MOV, M4V or MKV · up to 2 GB</span>
+                <span className="hint">MP4, WEBM, OGG, MOV, M4V or MKV · up to 2 GB · resumable</span>
               </div>
               <div className="upload-actions">
                 <input
@@ -286,10 +372,7 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
                   className="file-input"
                   type="file"
                   accept="video/mp4,video/webm,video/ogg,video/quicktime,video/x-m4v,video/mpeg,video/x-matroska"
-                  onChange={(event) => {
-                    setVideoFile(event.target.files?.[0] || null);
-                    setRemoveVideo(false);
-                  }}
+                  onChange={(event) => chooseVideo(event.target.files?.[0] || null)}
                   disabled={busy}
                 />
                 <label htmlFor="video-input" className="btn btn-outline btn-sm">
@@ -316,11 +399,89 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
                   </label>
                 ) : null}
               </div>
+
+              {showUpload ? (
+                <div className={`upload-status is-${upload.status}`}>
+                  <div className="upload-status-head">
+                    <span className="upload-dot" aria-hidden="true" />
+                    <strong>{STATUS_LABEL[upload.status] || upload.status}</strong>
+                    <span className="upload-percent">{percent}%</span>
+                  </div>
+                  <div
+                    className="progress-bar"
+                    role="progressbar"
+                    aria-valuenow={percent}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label="Video upload progress"
+                  >
+                    <span style={{ width: `${percent}%` }} />
+                  </div>
+                  <div className="upload-meta">
+                    <span>
+                      {formatBytes(upload.offset)} of {formatBytes(upload.length)}
+                    </span>
+                    {upload.speedBps ? <span>{formatSpeed(upload.speedBps)}</span> : null}
+                    {upload.etaSeconds ? <span>{formatDuration(upload.etaSeconds)} left</span> : null}
+                  </div>
+                  {upload.message ? <p className="upload-msg">{upload.message}</p> : null}
+                  <div className="upload-controls">
+                    {upload.status === UPLOAD_STATUS.uploading ? (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => uploaderRef.current?.pause()}
+                        disabled={busy}
+                      >
+                        Pause
+                      </button>
+                    ) : null}
+                    {upload.status === UPLOAD_STATUS.paused || upload.status === UPLOAD_STATUS.error ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void uploaderRef.current?.resume()}
+                        disabled={busy}
+                      >
+                        {upload.status === UPLOAD_STATUS.error ? 'Retry' : 'Resume'}
+                      </button>
+                    ) : null}
+                    {upload.status !== UPLOAD_STATUS.completed ? (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={cancelUpload} disabled={busy}>
+                        Cancel upload
+                      </button>
+                    ) : (
+                      <span className="badge badge-published">Checksum verified</span>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              {interrupted.length ? (
+                <div className="notice notice-warning upload-resume-note">
+                  <strong>
+                    Interrupted upload{interrupted.length > 1 ? 's' : ''} found on this computer
+                  </strong>
+                  <ul>
+                    {interrupted.map((item) => (
+                      <li key={item.id}>
+                        {item.fileName || 'video'} —{' '}
+                        {item.length ? Math.round((item.offset / item.length) * 100) : 0}% saved (
+                        {formatBytes(item.offset)} of {formatBytes(item.length)})
+                      </li>
+                    ))}
+                  </ul>
+                  <p>
+                    Choose the same file again and it continues from the saved position — completed chunks are
+                    never sent twice.
+                  </p>
+                </div>
+              ) : null}
             </div>
 
             <p className="hint legal-hint">
-              Upload only content you own or are authorised to distribute. Uploaded files are stored on the
-              server and streamed to visitors.
+              Upload only content you own or are authorised to distribute. Videos are sent in verified chunks and
+              can resume after a dropped connection, a slow link or a page refresh.
             </p>
           </div>
         </div>
@@ -337,15 +498,8 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
               </select>
             </label>
 
-            {busy || progress > 0 ? (
-              <div className="progress-wrap">
-                <div className="progress-bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-                  <span style={{ width: `${percent}%` }} />
-                </div>
-                <span className="progress-label">
-                  {busy ? (percent >= 100 ? 'Processing on server…' : `Uploading ${percent}%`) : 'Upload complete'}
-                </span>
-              </div>
+            {videoFile && !videoUploaded ? (
+              <p className="hint">Saving is enabled once the video upload reaches 100%.</p>
             ) : null}
 
             {error ? (
@@ -360,7 +514,7 @@ export default function MovieForm({ movie, onSaved, onCancel }) {
             ) : null}
 
             <div className="form-actions">
-              <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+              <button type="submit" className="btn btn-primary btn-block" disabled={busy || inFlight}>
                 {busy ? 'Saving…' : editing ? 'Save changes' : 'Save movie'}
               </button>
               {onCancel ? (
