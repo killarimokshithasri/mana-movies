@@ -5,7 +5,8 @@ export const STATUSES = ['draft', 'published', 'unpublished'];
 
 export const COLUMNS =
   'id, title, description, release_year, language, genre, director, cast_list, duration, ' +
-  'poster_file, poster_mime, video_file, video_mime, video_size, status, created_at, updated_at';
+  'poster_file, poster_mime, video_file, video_mime, video_size, video_sha256, video_verified, ' +
+  'video_duration, status, created_at, updated_at';
 
 export function isStatus(value) {
   return STATUSES.includes(String(value));
@@ -27,6 +28,9 @@ export function serialize(row, { includeStatus = true } = {}) {
     hasPoster: Boolean(row.poster_file),
     hasVideo: Boolean(row.video_file),
     videoSize: Number(row.video_size || 0),
+    videoVerified: Boolean(row.video_verified),
+    videoSha256: row.video_sha256 || null,
+    durationSeconds: row.video_duration ? Number(row.video_duration) : null,
     posterUrl: row.poster_file ? `/api/media/poster/${row.id}?v=${version}` : null,
     videoUrl: row.video_file ? `/api/media/video/${row.id}?v=${version}` : null,
     createdAt: row.created_at,
@@ -99,8 +103,9 @@ export function createMovie(data, presetId) {
   const id = UUID_RE.test(String(presetId || '')) ? String(presetId) : crypto.randomUUID();
   run(
     `INSERT INTO movies (id, title, description, release_year, language, genre, director, cast_list, duration,
-      poster_file, poster_mime, video_file, video_mime, video_size, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      poster_file, poster_mime, video_file, video_mime, video_size, video_sha256, video_verified,
+      video_duration, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       data.title,
@@ -116,6 +121,9 @@ export function createMovie(data, presetId) {
       data.video_file || null,
       data.video_mime || null,
       data.video_size || null,
+      data.video_sha256 || null,
+      data.video_verified ? 1 : 0,
+      data.video_duration || null,
       data.status || 'draft',
       now,
       now
@@ -141,12 +149,15 @@ export function updateMovie(id, data) {
     video_file: data.video_file !== undefined ? data.video_file : current.video_file,
     video_mime: data.video_mime !== undefined ? data.video_mime : current.video_mime,
     video_size: data.video_size !== undefined ? data.video_size : current.video_size,
+    video_sha256: data.video_sha256 !== undefined ? data.video_sha256 : current.video_sha256,
+    video_verified: data.video_verified !== undefined ? data.video_verified : current.video_verified,
+    video_duration: data.video_duration !== undefined ? data.video_duration : current.video_duration,
     status: data.status !== undefined ? data.status : current.status
   };
   run(
     `UPDATE movies SET title = ?, description = ?, release_year = ?, language = ?, genre = ?, director = ?,
       cast_list = ?, duration = ?, poster_file = ?, poster_mime = ?, video_file = ?, video_mime = ?,
-      video_size = ?, status = ?, updated_at = ? WHERE id = ?`,
+      video_size = ?, video_sha256 = ?, video_verified = ?, video_duration = ?, status = ?, updated_at = ? WHERE id = ?`,
     [
       merged.title,
       merged.description || '',
@@ -161,6 +172,9 @@ export function updateMovie(id, data) {
       merged.video_file || null,
       merged.video_mime || null,
       merged.video_size || null,
+      merged.video_sha256 || null,
+      merged.video_verified ? 1 : 0,
+      merged.video_duration || null,
       merged.status || 'draft',
       new Date().toISOString(),
       id
